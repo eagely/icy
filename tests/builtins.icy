@@ -1,4 +1,4 @@
-println "hello from icypeas"
+println "hello from icy"
 
 assertEquals x y = if x == y then null else println "assertion failed"
 assertEquals 1 1
