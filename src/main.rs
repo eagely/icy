@@ -10,12 +10,49 @@ use interpreter::{Environment, Interpreter};
 use lexer::Lexer;
 use parser::Parser;
 use std::{
+    env::args,
     fs::{self, read_dir},
     process::ExitCode,
 };
 
 fn main() -> ExitCode {
+    let args: Vec<String> = args().collect();
+
+    if args.len() > 1 {
+        let path = PathBuf::from(&args[1]);
+        if path.is_file() {
+            return run_file(&path);
+        }
+        eprintln!("Error: '{}' is not a file.", path.display());
+        return ExitCode::FAILURE;
+    }
+
     test()
+}
+
+fn run_file(path: &PathBuf) -> ExitCode {
+    match fs::read_to_string(path) {
+        Ok(content) => match run(&content, Some(path.clone())) {
+            Ok(()) => {
+                println!(
+                    "\x1b[32mSUCCESS\x1b[0m {} completed successfully.",
+                    path.display()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!(
+                    "\x1b[31mFAILED\x1b[0m {} failed with error: {e}",
+                    path.display()
+                );
+                ExitCode::FAILURE
+            }
+        },
+        Err(e) => {
+            eprintln!("Failed to load file {}: {e}", path.display());
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn test() -> ExitCode {

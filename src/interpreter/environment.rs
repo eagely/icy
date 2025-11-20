@@ -1,5 +1,7 @@
-use super::builtins::println;
-use crate::model::Value;
+use crate::{
+    interpreter::builtins::{BuiltinEffect, BuiltinFunction},
+    model::Value,
+};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Debug)]
@@ -27,7 +29,14 @@ impl Environment {
         self.set(
             "println".to_string(),
             Value::BuiltinFunction {
-                function: Rc::new(println),
+                function: BuiltinFunction::PrintLn,
+            },
+        );
+
+        self.set(
+            "readln".to_string(),
+            Value::BuiltinEffect {
+                effect: BuiltinEffect::ReadLn,
             },
         );
     }

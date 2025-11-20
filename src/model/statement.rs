@@ -2,11 +2,11 @@ use super::{Expression, Located, Token, located::LocatedExt};
 
 #[derive(Debug)]
 pub enum Statement {
-    Declaration {
+    FunctionDeclaration {
         name: Located<Token>,
         types: Vec<Located<Token>>,
     },
-    Definition {
+    FunctionDefinition {
         name: Located<Token>,
         parameter: Located<Token>,
         body: Located<Expression>,
@@ -14,10 +14,14 @@ pub enum Statement {
     Expression {
         expression: Located<Expression>,
     },
+    Procedure {
+        name: Located<Token>,
+        statements: Vec<Located<Statement>>,
+    },
     Use {
         path: Vec<Located<Token>>,
     },
-    Variable {
+    VariableDefinition {
         name: Located<Token>,
         body: Located<Expression>,
     },

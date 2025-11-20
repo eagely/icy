@@ -1,6 +1,6 @@
 expression = declaration ;
 use = "use" IDENTIFIER { "." IDENTIFIER };
-declaration = IDENTIFIER ":" { "_" | IDENTIFIER } | lambda ;
+declaration = IDENTIFIER { "_" | IDENTIFIER } | lambda ;
 lambda = { IDENTIFIER } "$" expression | definition ;
 definition = IDENTIFIER { primary } "=" expression | if ;
 if = "if" expression "then" expression { "elif" expression expression } "else" expression | binary ;

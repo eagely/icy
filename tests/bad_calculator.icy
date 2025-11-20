@@ -1,0 +1,16 @@
+proc main {
+    println "lhs:";
+    lhs = readln;
+    println "rhs:";
+    rhs = readln;
+    
+    println "operator:";
+    operator = readln;
+
+    if operator == "+" then
+        println (lhs + rhs)
+    elif operator == "*" then
+        println (lhs * rhs)
+    else
+        println "other";
+};

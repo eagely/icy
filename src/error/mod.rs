@@ -15,24 +15,28 @@ macro_rules! err {
 
 #[derive(Debug)]
 pub enum ErrorKind {
+    ArityError,
     DivisionByZero,
     ExpectedExpression,
     IncompleteIf,
     InvalidArguments,
     InvalidIdentifier,
     InvalidToken,
+    IoError,
     MismatchedTypes,
     MissingClosingParenthesis,
+    MissingIdentifier,
     MissingParameter,
     NotANumber,
     Overflow,
+    ReservedToken,
     UndeclaredFunction,
     UnexpectedEndOfFile,
     UnexpectedToken,
     UnimplementedFunction,
     UnsupportedExpression,
+    UnterminatedStatement,
     UnterminatedString,
-    UnterminatedUse,
 }
 
 #[derive(Debug)]
@@ -45,24 +49,28 @@ pub struct Error {
 impl Display for ErrorKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
+            Self::ArityError => "Arity error",
             Self::DivisionByZero => "Division by zero",
             Self::ExpectedExpression => "Expected expression",
             Self::IncompleteIf => "Incomplete if",
             Self::InvalidArguments => "Invalid arguments",
             Self::InvalidIdentifier => "Invalid identifier",
             Self::InvalidToken => "Invalid token",
+            Self::IoError => "IO Error",
             Self::MismatchedTypes => "Mismatched types",
             Self::MissingClosingParenthesis => "Missing closing parenthesis",
+            Self::MissingIdentifier => "Missing identifier",
             Self::MissingParameter => "Missing parameter",
             Self::NotANumber => "Not a number",
             Self::Overflow => "Overflow",
+            Self::ReservedToken => "Reserved token",
             Self::UndeclaredFunction => "Undeclared function",
             Self::UnexpectedEndOfFile => "Unexpected end of file",
             Self::UnexpectedToken => "Unexpected token",
             Self::UnimplementedFunction => "Unimplemented function",
             Self::UnsupportedExpression => "Unsupported Expression",
             Self::UnterminatedString => "Unterminated string",
-            Self::UnterminatedUse => "Unterminated use",
+            Self::UnterminatedStatement => "Unterminated use",
         };
         write!(f, "{message}")
     }

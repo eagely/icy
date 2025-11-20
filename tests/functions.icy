@@ -1,28 +1,28 @@
-use prelude
+use prelude;
 
-churchTrue f s = f
-churchTrue 2 1
+churchTrue f s = f;
+churchTrue 2 1;
 
-churchFalse f s = s
-churchFalse 1 2
+churchFalse f s = s;
+churchFalse 1 2;
 
-add 4 (-2)
-add 1 1
-add 3 1 / 2
-(add 1) 1
-add ((add 1) 2) (-1)
+add 4 (-2);
+add 1 1;
+add 3 1 / 2;
+(add 1) 1;
+add ((add 1) 2) (-1);
 
-addTwice f s = f + s + s
-addTwice 6 (-2)
+addTwice f s = f + s + s;
+addTwice 6 (-2);
 
-shiftLeft x n = x * 2 ** n
-shiftRight x n = x / 2 ** n 
-shiftRight (shiftLeft 2 8) 8
+shiftLeft x n = x * 2 ** n;
+shiftRight x n = x / 2 ** n ;
+shiftRight (shiftLeft 2 8) 8;
 
-fac n = if n == 1 then 1 elif n == 0 then 0 else fac (n-1) * n
-fac 7 - 5038
+fac n = if n == 1 then 1 elif n == 0 then 0 else fac (n-1) * n;
+fac 7 - 5038;
 
-loopForever a = loopForever a
-first x y = x
-first 2 (loopForever 42)
+loopForever a = loopForever a;
+first x y = x;
+first 2 (loopForever 42);
 

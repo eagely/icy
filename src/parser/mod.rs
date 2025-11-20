@@ -7,19 +7,6 @@ use crate::error::{ErrorKind, Result};
 use crate::model::{Expression, Located, LocatedExt, Location, Statement, Token, TokenKind};
 use std::rc::Rc;
 
-macro_rules! try_consume_any {
-    ($self:expr, $($kind:expr),+) => {{
-        false $(|| {
-            if $self.current_is($kind) {
-                $self.advance();
-                true
-            } else {
-                false
-            }
-        })+
-    }};
-}
-
 macro_rules! consume {
     ($self:expr, $kind:path, $loc:expr) => {
         if !$self.current_is($kind) {
@@ -51,28 +38,7 @@ impl Parser {
         let mut statements = vec![];
 
         while !self.is_eof() {
-            if try_consume_any!(*self, TokenKind::Newline) {
-                continue;
-            }
-
-            if self.is_eof() {
-                break;
-            }
-
             let statement = self.parse_statement()?;
-
-            if !self.is_eof() && !try_consume_any!(self, TokenKind::Newline, TokenKind::Semicolon) {
-                let location = self
-                    .current()
-                    .ok_or(ErrorKind::UnexpectedEndOfFile)?
-                    .location;
-                return err!(
-                    ErrorKind::UnexpectedToken,
-                    location,
-                    "Expected a newline or semicolon."
-                );
-            }
-
             statements.push(statement);
         }
         Ok(statements)
@@ -80,6 +46,10 @@ impl Parser {
 
     fn current(&self) -> Option<Located<Token>> {
         self.tokens.get(self.index).cloned()
+    }
+
+    fn current_location(&self) -> Result<Rc<Location>> {
+        Ok(self.current_or_eof()?.location)
     }
 
     fn next(&self, n: usize) -> Option<Located<Token>> {
@@ -98,33 +68,49 @@ impl Parser {
         self.next(n).is_some_and(|t| t.node.kind == kind)
     }
 
-    fn is_eof(&self) -> bool {
+    const fn is_eof(&self) -> bool {
         self.index >= self.tokens.len()
     }
 
     fn is_end_of_expression(&self) -> bool {
-        self.is_eof()
-            || self.current_is(TokenKind::Newline)
-            || self.current_is(TokenKind::Semicolon)
+        self.is_eof() || self.current_is(TokenKind::Semicolon)
+    }
+
+    fn current_or_eof(&self) -> Result<Located<Token>> {
+        Ok(self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?)
+    }
+
+    fn consume_semicolon(&mut self) -> Result<Located<Token>> {
+        let token = self.current_or_eof()?;
+        match token.node.kind {
+            TokenKind::Semicolon => {
+                self.advance();
+                Ok(token)
+            }
+            _ => err!(
+                ErrorKind::UnterminatedStatement,
+                token.location,
+                "Expected Semicolon."
+            ),
+        }
     }
 
     fn parse_statement(&mut self) -> Result<Located<Statement>> {
-        self.parse_use()
+        let parse_use = self.parse_use();
+        self.consume_semicolon()?;
+        parse_use
     }
 
     fn parse_use(&mut self) -> Result<Located<Statement>> {
-        let location = self
-            .current()
-            .ok_or(ErrorKind::UnexpectedEndOfFile)?
-            .location;
+        let location = self.current_location()?;
 
         if !self.current_is(TokenKind::Use) {
-            return self.parse_declaration();
+            return self.parse_procedure();
         }
         self.advance();
 
         let mut path = Vec::new();
-        let first = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+        let first = self.current_or_eof()?;
         if first.node.kind != TokenKind::Identifier {
             return err!(
                 ErrorKind::ExpectedExpression,
@@ -137,7 +123,7 @@ impl Parser {
 
         while self.current_is(TokenKind::Dot) {
             self.advance();
-            let next = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+            let next = self.current_or_eof()?;
             if next.node.kind != TokenKind::Identifier {
                 return err!(
                     ErrorKind::ExpectedExpression,
@@ -152,12 +138,45 @@ impl Parser {
         Ok(Statement::Use { path }.at(location))
     }
 
+    fn parse_procedure(&mut self) -> Result<Located<Statement>> {
+        if !self.current_is(TokenKind::Proc) {
+            return self.parse_declaration();
+        }
+        self.advance();
+
+        let name = self.current_or_eof()?;
+        let location = name.location.clone();
+
+        if name.node.kind != TokenKind::Identifier {
+            return err!(
+                ErrorKind::MissingIdentifier,
+                location,
+                "The proc keyword must be followed by the procedure name.",
+            );
+        }
+
+        self.advance();
+
+        consume!(self, TokenKind::LeftBrace, self.current_location()?);
+
+        let mut statements = Vec::new();
+
+        while !self.current_is(TokenKind::RightBrace) {
+            statements.push(self.parse_statement()?);
+        }
+
+        self.advance();
+
+        Ok(Statement::Procedure { name, statements }.at(location))
+    }
+
     fn parse_declaration(&mut self) -> Result<Located<Statement>> {
         if !self.next_is(1, TokenKind::Colon) {
             return self.parse_definition();
         }
 
-        let name = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+        let name = self.current_or_eof()?;
+
         let location = name.location.clone();
 
         match name.node.kind {
@@ -168,11 +187,11 @@ impl Parser {
                 while self.current_is(TokenKind::Underscore)
                     || self.current_is(TokenKind::Identifier)
                 {
-                    let token = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+                    let token = self.current_or_eof()?;
                     self.advance();
                     types.push(token);
                 }
-                Ok(Statement::Declaration { name, types }.at(location))
+                Ok(Statement::FunctionDeclaration { name, types }.at(location))
             }
             _ => err!(
                 ErrorKind::ExpectedExpression,
@@ -194,7 +213,7 @@ impl Parser {
             return Ok(Statement::Expression { expression }.at(location));
         }
 
-        let name = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+        let name = self.current_or_eof()?;
 
         self.advance();
 
@@ -218,7 +237,7 @@ impl Parser {
             self.advance();
             let body = self.parse_expression(Precedence::None)?;
             let location = body.location.clone();
-            Ok(Statement::Variable { name, body }.at(location))
+            Ok(Statement::VariableDefinition { name, body }.at(location))
         }
     }
 
@@ -247,7 +266,7 @@ impl Parser {
             .at(location.clone());
         }
 
-        Ok(Statement::Definition {
+        Ok(Statement::FunctionDefinition {
             name,
             parameter: first,
             body: curried_lambda,
@@ -257,13 +276,10 @@ impl Parser {
 
     fn parse_lambda(&mut self) -> Result<Located<Expression>> {
         let mut parameters = vec![];
-        let mut location = self
-            .current()
-            .ok_or(ErrorKind::UnexpectedEndOfFile)?
-            .location;
+        let mut location = self.current_location()?;
 
         while self.current_is(TokenKind::Identifier) {
-            let parameter = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+            let parameter = self.current_or_eof()?;
             location = parameter.location.clone();
             parameters.push(parameter);
             self.advance();
@@ -288,7 +304,7 @@ impl Parser {
     fn parse_expression(&mut self, precedence: Precedence) -> Result<Located<Expression>> {
         let mut left = self.parse_prefix()?;
 
-        while !self.is_eof() && !self.is_end_of_expression() {
+        while !self.is_end_of_expression() {
             if self.current_is(TokenKind::If) && Precedence::Conditional > precedence {
                 self.advance();
                 left = self.parse_if()?;
@@ -325,7 +341,7 @@ impl Parser {
     }
 
     fn parse_prefix(&mut self) -> Result<Located<Expression>> {
-        let token = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+        let token = self.current_or_eof()?;
         let location = token.location.clone();
 
         match token.node.kind {
@@ -376,7 +392,7 @@ impl Parser {
             _ => err!(
                 ErrorKind::ExpectedExpression,
                 location,
-                "Unexpected token in expression."
+                format!("Unexpected token in expression.")
             ),
         }
     }
@@ -386,7 +402,7 @@ impl Parser {
         left: Located<Expression>,
         precedence: Precedence,
     ) -> Result<Located<Expression>> {
-        let operator = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+        let operator = self.current_or_eof()?;
         self.advance();
 
         let right = self.parse_expression(precedence)?;
@@ -401,7 +417,7 @@ impl Parser {
     }
 
     fn parse_if(&mut self) -> Result<Located<Expression>> {
-        let token = self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?;
+        let token = self.current_or_eof()?;
         let location = token.location;
         let condition = self.parse_expression(Precedence::None)?;
 

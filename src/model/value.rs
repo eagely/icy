@@ -1,6 +1,7 @@
-use super::{Located, Location};
+use super::Located;
 use crate::err;
 use crate::error::{ErrorKind, Result};
+use crate::interpreter::builtins::{BuiltinEffect, BuiltinFunction};
 use crate::interpreter::environment::Environment;
 use crate::model::Expression;
 use crate::model::{Token, TokenValue};
@@ -21,7 +22,10 @@ pub enum Value {
         environment: Rc<RefCell<Environment>>,
     },
     BuiltinFunction {
-        function: Rc<dyn Fn(Value, Rc<Location>) -> Result<Value>>,
+        function: BuiltinFunction,
+    },
+    BuiltinEffect {
+        effect: BuiltinEffect,
     },
     Thunk {
         expression: Located<Expression>,
@@ -61,7 +65,8 @@ impl Debug for Value {
                 f,
                 "Function {{ parameter: {parameter:?}, body: {body:?}, ... }}"
             ),
-            Self::BuiltinFunction { .. } => write!(f, "BuiltinFunction"),
+            Self::BuiltinFunction { function } => write!(f, "BuiltinFunction({})", function.name()),
+            Self::BuiltinEffect { effect } => write!(f, "BuiltinEffect({})", effect.name()),
             Self::Thunk { expression, .. } => {
                 write!(f, "Thunk {{ expression: {expression:?}, ... }}")
             }
@@ -83,7 +88,8 @@ impl Display for Value {
                 f,
                 "Function {{ parameter: {parameter}, body: {body:?}, ... }}"
             ),
-            Self::BuiltinFunction { .. } => write!(f, "BuiltinFunction"),
+            Self::BuiltinFunction { function } => write!(f, "BuiltinFunction({})", function.name()),
+            Self::BuiltinEffect { effect } => write!(f, "BuiltinEffect({})", effect.name()),
             Self::Thunk { expression, .. } => {
                 write!(f, "Thunk {{ expression: {expression:?}, ... }}")
             }

@@ -24,8 +24,21 @@ impl Lexer {
         self.source = source.chars().collect();
         let mut tokens = vec![];
         while let Some(c) = self.current() {
-            if c.is_whitespace() && c != '\n' {
+            if c == '\n' {
+                self.row += 1;
+                self.bol = self.index + 1;
+            }
+            if c.is_whitespace() {
                 self.advance();
+                continue;
+            }
+            if c == '-' && self.next(1) == Some('-') {
+                while let Some(c) = self.current() {
+                    if c == '\n' {
+                        break;
+                    }
+                    self.advance();
+                }
                 continue;
             }
             tokens.push(self.consume_token(c)?.at(self.location()));
@@ -65,12 +78,7 @@ impl Lexer {
     fn consume_token(&mut self, c: char) -> Result<Token> {
         Ok(Token::new(
             match c {
-                '\n' => {
-                    self.row += 1;
-                    self.bol = self.index + 1;
-                    TokenKind::Newline
-                }
-                '{' => self.consume_comment(),
+                '{' => TokenKind::LeftBrace,
                 '}' => TokenKind::RightBrace,
                 '[' => TokenKind::LeftBracket,
                 ']' => TokenKind::RightBracket,
@@ -87,19 +95,7 @@ impl Lexer {
                 '^' => TokenKind::Caret,
                 '|' => TokenKind::Pipe,
                 '+' => TokenKind::Plus,
-                '-' => {
-                    if self.consume('-') {
-                        while let Some(c) = self.current() {
-                            if c == '\n' {
-                                break;
-                            }
-                            self.advance();
-                        }
-                        TokenKind::Newline
-                    } else {
-                        TokenKind::Minus
-                    }
-                }
+                '-' => TokenKind::Minus,
                 '*' => {
                     if self.consume('*') {
                         TokenKind::StarStar
@@ -139,6 +135,13 @@ impl Lexer {
                 '?' => TokenKind::QuestionMark,
                 ';' => TokenKind::Semicolon,
                 '_' => TokenKind::Underscore,
+                '\'' => {
+                    return err!(
+                        ErrorKind::ReservedToken,
+                        self.location(),
+                        "The single quote ' is reseved for future use.",
+                    );
+                }
                 '"' => return self.consume_string(),
                 _ => {
                     return if c.is_ascii_digit() {
@@ -154,33 +157,6 @@ impl Lexer {
         ))
     }
 
-    fn consume_comment(&mut self) -> TokenKind {
-        if self.consume('-') {
-            let mut nesting = 1;
-            loop {
-                match (self.current(), self.next(1)) {
-                    (Some('{'), Some('-')) => {
-                        nesting += 1;
-                        self.advance();
-                        self.advance();
-                    }
-                    (Some('-'), Some('}')) => {
-                        nesting -= 1;
-                        self.advance();
-                        self.advance();
-                    }
-                    _ => self.advance(),
-                }
-                if nesting == 0 {
-                    break;
-                }
-            }
-            TokenKind::Newline
-        } else {
-            TokenKind::LeftBrace
-        }
-    }
-
     fn consume_identifier(&mut self) -> Token {
         let start = self.index;
 
@@ -194,6 +170,7 @@ impl Lexer {
         let identifier: String = self.source[start..=self.index].iter().collect();
 
         match identifier.as_str() {
+            "proc" => Token::new(TokenKind::Proc, TokenValue::None),
             "if" => Token::new(TokenKind::If, TokenValue::None),
             "then" => Token::new(TokenKind::Then, TokenValue::None),
             "elif" => Token::new(TokenKind::Elif, TokenValue::None),

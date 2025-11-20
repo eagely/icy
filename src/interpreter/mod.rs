@@ -42,10 +42,10 @@ impl Interpreter {
 
     fn execute(&mut self, statement: Located<Statement>) -> Result<()> {
         match statement.node {
-            Statement::Declaration { .. } => {
+            Statement::FunctionDeclaration { .. } => {
                 todo!()
             }
-            Statement::Definition {
+            Statement::FunctionDefinition {
                 name,
                 parameter,
                 body,
@@ -70,8 +70,13 @@ impl Interpreter {
                 Ok(())
             }
             Statement::Expression { expression } => {
-                let value = self.evaluate(expression)?;
-                println!("Value({})", self.force(value)?);
+                self.evaluate(expression)?;
+                Ok(())
+            }
+            Statement::Procedure { name, statements } => {
+                for statement in statements {
+                    self.execute(statement)?;
+                }
                 Ok(())
             }
             Statement::Use { path } => {
@@ -118,7 +123,7 @@ impl Interpreter {
                 self.current_file = prev_file;
                 result
             }
-            Statement::Variable { name, body } => {
+            Statement::VariableDefinition { name, body } => {
                 let name: String = name.node.get_identifier_name().ok_or_else(|| {
                     Error::with_help(
                         ErrorKind::InvalidToken,
@@ -276,11 +281,17 @@ impl Interpreter {
             (TokenKind::BangEqual, Value::Boolean(l), Value::Boolean(r)) => {
                 Ok(Value::Boolean(l != r))
             }
+            (TokenKind::BangEqual, Value::String(l), Value::String(r)) => {
+                Ok(Value::Boolean(l != r))
+            }
 
             (TokenKind::EqualEqual, Value::Integer(l), Value::Integer(r)) => {
                 Ok(Value::Boolean(l == r))
             }
             (TokenKind::EqualEqual, Value::Boolean(l), Value::Boolean(r)) => {
+                Ok(Value::Boolean(l == r))
+            }
+            (TokenKind::EqualEqual, Value::String(l), Value::String(r)) => {
                 Ok(Value::Boolean(l == r))
             }
 
@@ -348,8 +359,7 @@ impl Interpreter {
                 Ok(res)
             }
             Value::BuiltinFunction { function } => {
-                let value = self.evaluate(argument)?;
-                function(value, location)
+                function.call(self.evaluate(argument)?, location)
             }
             _ => err!(
                 ErrorKind::ExpectedExpression,
@@ -365,6 +375,10 @@ impl Interpreter {
                 let value = self.environment.borrow().get(name).ok_or_else(|| {
                     Error::new(ErrorKind::InvalidIdentifier, token.location.clone())
                 })?;
+
+                if let Value::BuiltinEffect { effect } = value {
+                    return effect.call(token.location.clone());
+                }
                 self.force(value)
             }
             _ => err!(ErrorKind::UnsupportedExpression, token.location.clone()),
