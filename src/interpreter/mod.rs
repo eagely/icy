@@ -10,7 +10,8 @@ use crate::model::{Expression, Located, Statement, Token, TokenKind, TokenValue,
 use crate::parser::Parser;
 use std::cell::RefCell;
 use std::convert::TryInto;
-use std::path::PathBuf;
+use std::fs::read_to_string;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub struct Interpreter {
@@ -74,9 +75,15 @@ impl Interpreter {
                 Ok(())
             }
             Statement::Procedure { name, statements } => {
+                let old_environment = self.environment.clone();
+                let function_environment = Environment::with_parent(self.environment.clone());
+
+                self.environment = function_environment;
                 for statement in statements {
                     self.execute(statement)?;
                 }
+                self.environment = old_environment;
+
                 Ok(())
             }
             Statement::Use { path } => {
@@ -100,11 +107,11 @@ impl Interpreter {
                 let base_dir = self
                     .current_file
                     .as_ref()
-                    .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
                     .unwrap_or_else(|| PathBuf::from("."));
                 let file_path = base_dir.join(&relative_path);
 
-                let source = std::fs::read_to_string(&file_path).map_err(|_| {
+                let source = read_to_string(&file_path).map_err(|_| {
                     Error::with_help(
                         ErrorKind::InvalidArguments,
                         path[0].location.clone(),
