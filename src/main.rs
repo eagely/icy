@@ -6,7 +6,7 @@ mod model;
 mod parser;
 
 use error::Result;
-use interpreter::{Environment, Interpreter};
+use interpreter::Interpreter;
 use lexer::Lexer;
 use parser::Parser;
 use std::{
@@ -109,6 +109,8 @@ fn test() -> ExitCode {
 
 use std::path::PathBuf;
 
+use crate::interpreter::environment::EnvironmentBuilder;
+
 fn run(source: &str, file_path: Option<PathBuf>) -> Result<()> {
     let mut lexer = Lexer::new();
     let tokens = lexer.lex(source)?;
@@ -116,7 +118,7 @@ fn run(source: &str, file_path: Option<PathBuf>) -> Result<()> {
     let mut parser = Parser::new();
     let ast = parser.parse(tokens)?;
 
-    let environment = Environment::new();
+    let environment = EnvironmentBuilder::default().build();
     environment.borrow_mut().add_builtins();
     let mut interpreter = Interpreter::with_file(environment, file_path);
     interpreter.interpret(ast)?;

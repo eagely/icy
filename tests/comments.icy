@@ -1,4 +1,5 @@
-println "outside comment";
-
--- inside comment
+proc main {
+    println "outside comment";
+    -- inside comment
+};
 

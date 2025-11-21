@@ -5,6 +5,7 @@ pub use environment::Environment;
 
 use crate::err;
 use crate::error::{Error, ErrorKind, Result};
+use crate::interpreter::environment::EnvironmentBuilder;
 use crate::lexer::Lexer;
 use crate::model::{Expression, Located, Statement, Token, TokenKind, TokenValue, Value};
 use crate::parser::Parser;
@@ -59,7 +60,9 @@ impl Interpreter {
                     )
                 })?;
 
-                let environment = Environment::with_parent(self.environment.clone());
+                let environment = EnvironmentBuilder::default()
+                    .parent(self.environment.clone())
+                    .build();
                 self.environment.borrow_mut().set(
                     name,
                     Value::Function {
@@ -74,9 +77,15 @@ impl Interpreter {
                 self.evaluate(expression)?;
                 Ok(())
             }
-            Statement::Procedure { name, statements } => {
+            Statement::Procedure {
+                name: _,
+                statements,
+            } => {
                 let old_environment = self.environment.clone();
-                let function_environment = Environment::with_parent(self.environment.clone());
+                let function_environment = EnvironmentBuilder::default()
+                    .impure()
+                    .parent(self.environment.clone())
+                    .build();
 
                 self.environment = function_environment;
                 for statement in statements {
@@ -347,7 +356,8 @@ impl Interpreter {
                 environment,
             } => {
                 let old_environment = self.environment.clone();
-                let function_environment = Environment::with_parent(environment);
+                let function_environment =
+                    EnvironmentBuilder::default().parent(environment).build();
 
                 let parameter_name = parameter
                     .node
@@ -379,9 +389,10 @@ impl Interpreter {
     fn evaluate_identifier(&mut self, token: &Located<Token>) -> Result<Value> {
         match &token.node.value {
             TokenValue::Identifier(name) => {
-                let value = self.environment.borrow().get(name).ok_or_else(|| {
-                    Error::new(ErrorKind::InvalidIdentifier, token.location.clone())
-                })?;
+                let value = self
+                    .environment
+                    .borrow()
+                    .get(name, token.location.clone())?;
 
                 if let Value::BuiltinEffect { effect } = value {
                     return effect.call(token.location.clone());
@@ -415,7 +426,9 @@ impl Interpreter {
             Ok(Value::Function {
                 parameter,
                 body,
-                environment: Environment::with_parent(self.environment.clone()),
+                environment: EnvironmentBuilder::default()
+                    .parent(self.environment.clone())
+                    .build(),
             })
         } else {
             err!(

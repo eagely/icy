@@ -15,7 +15,7 @@ macro_rules! err {
 
 #[derive(Debug)]
 pub enum ErrorKind {
-    ArityError,
+    DisallowedImpureCall,
     DivisionByZero,
     ExpectedExpression,
     IncompleteIf,
@@ -49,7 +49,7 @@ pub struct Error {
 impl Display for ErrorKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::ArityError => "Arity error",
+            Self::DisallowedImpureCall => "Disallowed impure call",
             Self::DivisionByZero => "Division by zero",
             Self::ExpectedExpression => "Expected expression",
             Self::IncompleteIf => "Incomplete if",
