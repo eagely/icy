@@ -1,13 +1,13 @@
 use std::rc::Rc;
 
-use super::Location;
+use super::Loc;
 
 #[derive(Clone, Debug)]
 pub struct Located<T> {
     pub node: T,
-    pub location: Rc<Location>,
+    pub loc: Rc<Loc>,
 }
 
 pub trait LocatedExt<T> {
-    fn at(self, location: Rc<Location>) -> Located<T>;
+    fn at(self, loc: Rc<Loc>) -> Located<T>;
 }

@@ -2,16 +2,16 @@ pub mod precedence;
 
 pub use precedence::Precedence;
 
+use crate::diagnostics::{ErrorKind, Result};
 use crate::err;
-use crate::error::{ErrorKind, Result};
-use crate::model::{Expression, Located, LocatedExt, Location, Statement, Token, TokenKind};
+use crate::model::{Expr, Loc, Located, LocatedExt, Stmt, Token, TokenKind};
 use std::rc::Rc;
 
 macro_rules! consume {
     ($self:expr, $kind:path, $loc:expr) => {
         if !$self.current_is($kind) {
             return err!(
-                ErrorKind::ExpectedExpression,
+                ErrorKind::ExpectedExpr,
                 $loc,
                 format!("Expected {:?}, found {:?}", $kind, $self.current())
             );
@@ -33,23 +33,23 @@ impl Parser {
         }
     }
 
-    pub fn parse(&mut self, tokens: Vec<Located<Token>>) -> Result<Vec<Located<Statement>>> {
+    pub fn parse(&mut self, tokens: Vec<Located<Token>>) -> Result<Vec<Located<Stmt>>> {
         self.tokens = tokens;
-        let mut statements = vec![];
+        let mut stmts = vec![];
 
         while !self.is_eof() {
-            let statement = self.parse_statement()?;
-            statements.push(statement);
+            let stmt = self.parse_stmt()?;
+            stmts.push(stmt);
         }
-        Ok(statements)
+        Ok(stmts)
     }
 
     fn current(&self) -> Option<Located<Token>> {
         self.tokens.get(self.index).cloned()
     }
 
-    fn current_location(&self) -> Result<Rc<Location>> {
-        Ok(self.current_or_eof()?.location)
+    fn current_loc(&self) -> Result<Rc<Loc>> {
+        Ok(self.current_or_eof()?.loc)
     }
 
     fn next(&self, n: usize) -> Option<Located<Token>> {
@@ -72,7 +72,7 @@ impl Parser {
         self.index >= self.tokens.len()
     }
 
-    fn is_end_of_expression(&self) -> bool {
+    fn is_end_of_expr(&self) -> bool {
         self.is_eof() || self.current_is(TokenKind::Semicolon)
     }
 
@@ -88,21 +88,21 @@ impl Parser {
                 Ok(token)
             }
             _ => err!(
-                ErrorKind::UnterminatedStatement,
-                token.location,
+                ErrorKind::UnterminatedStmt,
+                token.loc,
                 "Expected Semicolon."
             ),
         }
     }
 
-    fn parse_statement(&mut self) -> Result<Located<Statement>> {
+    fn parse_stmt(&mut self) -> Result<Located<Stmt>> {
         let parse_use = self.parse_use();
         self.consume_semicolon()?;
         parse_use
     }
 
-    fn parse_use(&mut self) -> Result<Located<Statement>> {
-        let location = self.current_location()?;
+    fn parse_use(&mut self) -> Result<Located<Stmt>> {
+        let loc = self.current_loc()?;
 
         if !self.current_is(TokenKind::Use) {
             return self.parse_procedure();
@@ -113,8 +113,8 @@ impl Parser {
         let first = self.current_or_eof()?;
         if first.node.kind != TokenKind::Identifier {
             return err!(
-                ErrorKind::ExpectedExpression,
-                first.location,
+                ErrorKind::ExpectedExpr,
+                first.loc,
                 "Expected identifier after use."
             );
         }
@@ -126,8 +126,8 @@ impl Parser {
             let next = self.current_or_eof()?;
             if next.node.kind != TokenKind::Identifier {
                 return err!(
-                    ErrorKind::ExpectedExpression,
-                    next.location,
+                    ErrorKind::ExpectedExpr,
+                    next.loc,
                     "Expected identifier after . in import path."
                 );
             }
@@ -135,49 +135,49 @@ impl Parser {
             self.advance();
         }
 
-        Ok(Statement::Use { path }.at(location))
+        Ok(Stmt::Use { path }.at(loc))
     }
 
-    fn parse_procedure(&mut self) -> Result<Located<Statement>> {
+    fn parse_procedure(&mut self) -> Result<Located<Stmt>> {
         if !self.current_is(TokenKind::Proc) {
             return self.parse_declaration();
         }
         self.advance();
 
         let name = self.current_or_eof()?;
-        let location = name.location.clone();
+        let loc = name.loc.clone();
 
         if name.node.kind != TokenKind::Identifier {
             return err!(
                 ErrorKind::MissingIdentifier,
-                location,
+                loc,
                 "The proc keyword must be followed by the procedure name.",
             );
         }
 
         self.advance();
 
-        consume!(self, TokenKind::LeftBrace, self.current_location()?);
+        consume!(self, TokenKind::LeftBrace, self.current_loc()?);
 
-        let mut statements = Vec::new();
+        let mut stmts = Vec::new();
 
         while !self.current_is(TokenKind::RightBrace) {
-            statements.push(self.parse_statement()?);
+            stmts.push(self.parse_stmt()?);
         }
 
         self.advance();
 
-        Ok(Statement::Procedure { name, statements }.at(location))
+        Ok(Stmt::Procedure { name, stmts }.at(loc))
     }
 
-    fn parse_declaration(&mut self) -> Result<Located<Statement>> {
+    fn parse_declaration(&mut self) -> Result<Located<Stmt>> {
         if !self.next_is(1, TokenKind::Colon) {
             return self.parse_definition();
         }
 
         let name = self.current_or_eof()?;
 
-        let location = name.location.clone();
+        let loc = name.loc.clone();
 
         match name.node.kind {
             TokenKind::Identifier => {
@@ -191,26 +191,26 @@ impl Parser {
                     self.advance();
                     types.push(token);
                 }
-                Ok(Statement::FunctionDeclaration { name, types }.at(location))
+                Ok(Stmt::FunctionDeclaration { name, types }.at(loc))
             }
             _ => err!(
-                ErrorKind::ExpectedExpression,
-                location,
+                ErrorKind::ExpectedExpr,
+                loc,
                 "This should be an identifier.",
             ),
         }
     }
 
-    fn parse_definition(&mut self) -> Result<Located<Statement>> {
+    fn parse_definition(&mut self) -> Result<Located<Stmt>> {
         if !self.current_is(TokenKind::Identifier)
             || self.tokens[self.index..]
                 .iter()
                 .find(|t| !t.node.kind.is_primary())
                 .is_none_or(|t| t.node.kind != TokenKind::Equal)
         {
-            let expression = self.parse_expression(Precedence::None)?;
-            let location = expression.location.clone();
-            return Ok(Statement::Expression { expression }.at(location));
+            let expr = self.parse_expr(Precedence::None)?;
+            let loc = expr.loc.clone();
+            return Ok(Stmt::Expr { expr }.at(loc));
         }
 
         let name = self.current_or_eof()?;
@@ -230,81 +230,81 @@ impl Parser {
 
             self.advance();
 
-            let body = self.parse_expression(Precedence::None)?;
-            let location = body.location.clone();
-            Self::curry_definition(name, parameters, body, location)
+            let body = self.parse_expr(Precedence::None)?;
+            let loc = body.loc.clone();
+            Self::curry_definition(name, parameters, body, loc)
         } else {
             self.advance();
-            let body = self.parse_expression(Precedence::None)?;
-            let location = body.location.clone();
-            Ok(Statement::VariableDefinition { name, body }.at(location))
+            let body = self.parse_expr(Precedence::None)?;
+            let loc = body.loc.clone();
+            Ok(Stmt::VariableDefinition { name, body }.at(loc))
         }
     }
 
     fn curry_definition(
         name: Located<Token>,
         parameters: Vec<Located<Token>>,
-        body: Located<Expression>,
-        location: Rc<Location>,
-    ) -> Result<Located<Statement>> {
+        body: Located<Expr>,
+        loc: Rc<Loc>,
+    ) -> Result<Located<Stmt>> {
         let mut curried_lambda = body;
 
         let mut parameters = parameters.into_iter();
         let Some(first) = parameters.next() else {
             return err!(
                 ErrorKind::MissingParameter,
-                location,
+                loc,
                 "Expected at least one parameter in a function definition."
             );
         };
 
         for parameter in parameters.rev() {
-            curried_lambda = Expression::Lambda {
-                parameter,
+            curried_lambda = Expr::Lambda {
+                param: parameter,
                 body: Box::new(curried_lambda),
             }
-            .at(location.clone());
+            .at(loc.clone());
         }
 
-        Ok(Statement::FunctionDefinition {
+        Ok(Stmt::FunctionDefinition {
             name,
             parameter: first,
             body: curried_lambda,
         }
-        .at(location))
+        .at(loc))
     }
 
-    fn parse_lambda(&mut self) -> Result<Located<Expression>> {
+    fn parse_lambda(&mut self) -> Result<Located<Expr>> {
         let mut parameters = vec![];
-        let mut location = self.current_location()?;
+        let mut loc = self.current_loc()?;
 
         while self.current_is(TokenKind::Identifier) {
             let parameter = self.current_or_eof()?;
-            location = parameter.location.clone();
+            loc = parameter.loc.clone();
             parameters.push(parameter);
             self.advance();
         }
 
-        consume!(self, TokenKind::Dollar, location);
+        consume!(self, TokenKind::Dollar, loc);
 
-        let body = self.parse_expression(Precedence::None)?;
+        let body = self.parse_expr(Precedence::None)?;
 
         let mut curried_lambda = body;
         for parameter in parameters.into_iter().rev() {
-            curried_lambda = Expression::Lambda {
-                parameter,
+            curried_lambda = Expr::Lambda {
+                param: parameter,
                 body: Box::new(curried_lambda),
             }
-            .at(location.clone());
+            .at(loc.clone());
         }
 
         Ok(curried_lambda)
     }
 
-    fn parse_expression(&mut self, precedence: Precedence) -> Result<Located<Expression>> {
+    fn parse_expr(&mut self, precedence: Precedence) -> Result<Located<Expr>> {
         let mut left = self.parse_prefix()?;
 
-        while !self.is_end_of_expression() {
+        while !self.is_end_of_expr() {
             if self.current_is(TokenKind::If) && Precedence::Conditional > precedence {
                 self.advance();
                 left = self.parse_if()?;
@@ -319,18 +319,16 @@ impl Parser {
                 }
             }
 
-            if self
-                .current()
-                .is_some_and(|t| t.node.kind.can_start_expression())
+            if self.current().is_some_and(|t| t.node.kind.can_start_expr())
                 && !self.current().is_some_and(|t| t.node.kind.is_operator())
                 && Precedence::Application > precedence
             {
-                let location = left.location.clone();
-                left = Expression::Call {
+                let loc = left.loc.clone();
+                left = Expr::Call {
                     function: Box::new(left),
-                    argument: Box::new(self.parse_prefix()?),
+                    arg: Box::new(self.parse_prefix()?),
                 }
-                .at(location);
+                .at(loc);
                 continue;
             }
 
@@ -340,19 +338,19 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_prefix(&mut self) -> Result<Located<Expression>> {
+    fn parse_prefix(&mut self) -> Result<Located<Expr>> {
         let token = self.current_or_eof()?;
-        let location = token.location.clone();
+        let loc = token.loc.clone();
 
         match token.node.kind {
             TokenKind::Bang | TokenKind::Minus => {
                 self.advance();
-                let right = self.parse_expression(Precedence::Prefix)?;
-                Ok(Expression::Unary {
-                    operator: token,
-                    expression: Box::new(right),
+                let right = self.parse_expr(Precedence::Prefix)?;
+                Ok(Expr::Unary {
+                    op: token,
+                    expr: Box::new(right),
                 }
-                .at(location))
+                .at(loc))
             }
 
             TokenKind::Identifier => {
@@ -365,15 +363,15 @@ impl Parser {
                     self.parse_lambda()
                 } else {
                     self.advance();
-                    Ok(Expression::Identifier { token }.at(location))
+                    Ok(Expr::Identifier { token }.at(loc))
                 }
             }
 
             TokenKind::LeftParenthesis => {
                 self.advance();
-                let expression = self.parse_expression(Precedence::None)?;
-                consume!(self, TokenKind::RightParenthesis, location);
-                Ok(expression)
+                let expr = self.parse_expr(Precedence::None)?;
+                consume!(self, TokenKind::RightParenthesis, loc);
+                Ok(expr)
             }
             TokenKind::True
             | TokenKind::False
@@ -383,15 +381,15 @@ impl Parser {
             | TokenKind::String
             | TokenKind::Underscore => {
                 self.advance();
-                Ok(Expression::Literal { token }.at(location))
+                Ok(Expr::Literal { token }.at(loc))
             }
             TokenKind::If => {
                 self.advance();
                 self.parse_if()
             }
             _ => err!(
-                ErrorKind::ExpectedExpression,
-                location,
+                ErrorKind::ExpectedExpr,
+                loc,
                 format!("Unexpected token in expression.")
             ),
         }
@@ -399,49 +397,49 @@ impl Parser {
 
     fn parse_infix(
         &mut self,
-        left: Located<Expression>,
+        left: Located<Expr>,
         precedence: Precedence,
-    ) -> Result<Located<Expression>> {
+    ) -> Result<Located<Expr>> {
         let operator = self.current_or_eof()?;
         self.advance();
 
-        let right = self.parse_expression(precedence)?;
-        let location = operator.location.clone();
+        let right = self.parse_expr(precedence)?;
+        let loc = operator.loc.clone();
 
-        Ok(Expression::Binary {
+        Ok(Expr::Binary {
             left: Box::new(left),
-            operator,
+            op: operator,
             right: Box::new(right),
         }
-        .at(location))
+        .at(loc))
     }
 
-    fn parse_if(&mut self) -> Result<Located<Expression>> {
+    fn parse_if(&mut self) -> Result<Located<Expr>> {
         let token = self.current_or_eof()?;
-        let location = token.location;
-        let condition = self.parse_expression(Precedence::None)?;
+        let loc = token.loc;
+        let condition = self.parse_expr(Precedence::None)?;
 
-        consume!(self, TokenKind::Then, location);
+        consume!(self, TokenKind::Then, loc);
 
-        let body = self.parse_expression(Precedence::None)?;
+        let body = self.parse_expr(Precedence::None)?;
 
         let mut branches = vec![(condition, body)];
         while self.current_is(TokenKind::Elif) {
             self.advance();
-            let condition = self.parse_expression(Precedence::None)?;
+            let condition = self.parse_expr(Precedence::None)?;
 
-            consume!(self, TokenKind::Then, location);
+            consume!(self, TokenKind::Then, loc);
 
-            let body = self.parse_expression(Precedence::None)?;
+            let body = self.parse_expr(Precedence::None)?;
             branches.push((condition, body));
         }
 
-        consume!(self, TokenKind::Else, location);
+        consume!(self, TokenKind::Else, loc);
 
-        Ok(Expression::If {
+        Ok(Expr::If {
             branches,
-            otherwise: Box::new(self.parse_expression(Precedence::None)?),
+            otherwise: Box::new(self.parse_expr(Precedence::None)?),
         }
-        .at(location))
+        .at(loc))
     }
 }

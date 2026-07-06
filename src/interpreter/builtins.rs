@@ -1,5 +1,6 @@
-use crate::error::{Error, Result};
-use crate::model::{Location, Value};
+use crate::diagnostics::ErrorKind::IoError;
+use crate::diagnostics::{Error, Result};
+use crate::model::{Loc, Value};
 use std::io::stdin;
 use std::rc::Rc;
 
@@ -9,12 +10,12 @@ pub enum BuiltinFunction {
 }
 
 #[derive(Clone)]
-pub enum BuiltinEffect {
+pub enum BuiltinAction {
     ReadLn,
 }
 
 impl BuiltinFunction {
-    pub fn call(&self, argument: Value, _: Rc<Location>) -> Result<Value> {
+    pub fn call(&self, argument: Value, _: Rc<Loc>) -> Result<Value> {
         match self {
             Self::PrintLn => {
                 println!("{argument}");
@@ -30,18 +31,14 @@ impl BuiltinFunction {
     }
 }
 
-impl BuiltinEffect {
-    pub fn call(&self, location: Rc<Location>) -> Result<Value> {
+impl BuiltinAction {
+    pub fn call(&self, loc: Rc<Loc>) -> Result<Value> {
         match self {
             Self::ReadLn => {
                 let mut line = String::new();
-                stdin().read_line(&mut line).map_err(|_| {
-                    Error::with_help(
-                        crate::error::ErrorKind::IoError,
-                        location,
-                        "Failed to read line.",
-                    )
-                })?;
+                stdin()
+                    .read_line(&mut line)
+                    .map_err(|_| Error::with_help(IoError, loc, "Failed to read line."))?;
                 line = line.replace("\r\n", "\n");
                 if line.ends_with('\n') {
                     line.pop();

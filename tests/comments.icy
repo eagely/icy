@@ -2,4 +2,3 @@ proc main {
     println "outside comment";
     -- inside comment
 };
-

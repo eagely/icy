@@ -1,42 +1,42 @@
 use crate::{
+    diagnostics::{Error, ErrorKind, Result},
     err,
-    error::{Error, ErrorKind, Result},
-    interpreter::builtins::{BuiltinEffect, BuiltinFunction},
-    model::{Location, Value},
+    interpreter::builtins::{BuiltinAction, BuiltinFunction},
+    model::{Loc, Value},
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Debug)]
-pub struct Environment {
+pub struct Env {
     identifiers: HashMap<String, Value>,
     parent: Option<Rc<RefCell<Self>>>,
     pure: bool,
 }
 
-pub struct EnvironmentBuilder {
+pub struct EnvBuilder {
     identifiers: HashMap<String, Value>,
-    parent: Option<Rc<RefCell<Environment>>>,
+    parent: Option<Rc<RefCell<Env>>>,
     pure: bool,
 }
 
-impl EnvironmentBuilder {
+impl EnvBuilder {
     pub fn identifiers(mut self, identifiers: HashMap<String, Value>) -> Self {
         self.identifiers = identifiers;
         self
     }
 
-    pub fn impure(mut self) -> Self {
+    pub const fn impure(mut self) -> Self {
         self.pure = false;
         self
     }
 
-    pub fn parent(mut self, parent: Rc<RefCell<Environment>>) -> Self {
+    pub fn parent(mut self, parent: Rc<RefCell<Env>>) -> Self {
         self.parent = Some(parent);
         self
     }
 
-    pub fn build(self) -> Rc<RefCell<Environment>> {
-        Rc::new(RefCell::new(Environment {
+    pub fn build(self) -> Rc<RefCell<Env>> {
+        Rc::new(RefCell::new(Env {
             identifiers: self.identifiers,
             parent: self.parent,
             pure: self.pure,
@@ -44,7 +44,7 @@ impl EnvironmentBuilder {
     }
 }
 
-impl Default for EnvironmentBuilder {
+impl Default for EnvBuilder {
     fn default() -> Self {
         Self {
             identifiers: HashMap::new(),
@@ -54,7 +54,7 @@ impl Default for EnvironmentBuilder {
     }
 }
 
-impl Environment {
+impl Env {
     pub fn add_builtins(&mut self) {
         self.set(
             "println".to_string(),
@@ -65,33 +65,26 @@ impl Environment {
 
         self.set(
             "readln".to_string(),
-            Value::BuiltinEffect {
-                effect: BuiltinEffect::ReadLn,
+            Value::BuiltinAction {
+                effect: BuiltinAction::ReadLn,
             },
         );
     }
 
-    pub fn get_checked(
-        &self,
-        key: &str,
-        location: Rc<Location>,
-        caller_is_pure: bool,
-    ) -> Result<Value> {
+    pub fn get_checked(&self, key: &str, loc: &Rc<Loc>, caller_is_pure: bool) -> Result<Value> {
         let value = if let Some(value) = self.identifiers.get(key).cloned() {
             value
         } else if let Some(parent) = &self.parent {
-            parent
-                .borrow()
-                .get_checked(key, location.clone(), self.pure)?
+            parent.borrow().get_checked(key, loc, self.pure)?
         } else {
-            return Err(Error::new(ErrorKind::InvalidIdentifier, location));
+            return Err(Error::new(ErrorKind::InvalidIdentifier, loc.clone()));
         };
 
         if caller_is_pure {
             match &value {
-                Value::BuiltinEffect { .. } | Value::BuiltinFunction { .. } => err!(
+                Value::BuiltinAction { .. } | Value::BuiltinFunction { .. } => err!(
                     ErrorKind::DisallowedImpureCall,
-                    location,
+                    loc.clone(),
                     "Attempted to call an impure function or effect from a pure context.",
                 ),
                 _ => Ok(value),
@@ -101,8 +94,8 @@ impl Environment {
         }
     }
 
-    pub fn get(&self, key: &str, location: Rc<Location>) -> Result<Value> {
-        self.get_checked(key, location.clone(), self.pure)
+    pub fn get(&self, key: &str, loc: &Rc<Loc>) -> Result<Value> {
+        self.get_checked(key, loc, self.pure)
     }
 
     pub fn set(&mut self, key: String, value: Value) {

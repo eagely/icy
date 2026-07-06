@@ -1,11 +1,12 @@
 #![macro_use]
-mod error;
+mod checker;
+mod diagnostics;
 mod interpreter;
 mod lexer;
 mod model;
 mod parser;
 
-use error::Result;
+use diagnostics::Result;
 use interpreter::Interpreter;
 use lexer::Lexer;
 use parser::Parser;
@@ -32,7 +33,7 @@ fn main() -> ExitCode {
 
 fn run_file(path: &PathBuf) -> ExitCode {
     match fs::read_to_string(path) {
-        Ok(content) => match run(&content, Some(path.clone())) {
+        Ok(content) => match run(&content, path.clone()) {
             Ok(()) => {
                 println!(
                     "\x1b[32mSUCCESS\x1b[0m {} completed successfully.",
@@ -76,7 +77,7 @@ fn test() -> ExitCode {
         };
         if path.is_file() {
             match fs::read_to_string(&path) {
-                Ok(content) => match run(&content, Some(path.clone())) {
+                Ok(content) => match run(&content, path.clone()) {
                     Ok(()) => println!(
                         "\x1b[32mSUCCESS\x1b[0m {} completed successfully.",
                         path.display()
@@ -109,16 +110,28 @@ fn test() -> ExitCode {
 
 use std::path::PathBuf;
 
-use crate::interpreter::environment::EnvironmentBuilder;
+use crate::{
+    checker::{Checker, InferCtx, TyEnv},
+    interpreter::env::EnvBuilder,
+};
 
-fn run(source: &str, file_path: Option<PathBuf>) -> Result<()> {
+fn run(source: &str, file_path: PathBuf) -> Result<()> {
     let mut lexer = Lexer::new();
     let tokens = lexer.lex(source)?;
 
     let mut parser = Parser::new();
     let ast = parser.parse(tokens)?;
 
-    let environment = EnvironmentBuilder::default().build();
+    let mut ctx = InferCtx::new();
+    let mut checker = Checker::with_file(TyEnv::root(&mut ctx), ctx, file_path.clone());
+    let outcome = checker.check(ast);
+    for w in &outcome.warnings {
+        println!("{w}");
+    }
+
+    let ast = outcome.stmts?;
+
+    let environment = EnvBuilder::default().build();
     environment.borrow_mut().add_builtins();
     let mut interpreter = Interpreter::with_file(environment, file_path);
     interpreter.interpret(ast)?;

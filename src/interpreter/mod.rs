@@ -1,13 +1,15 @@
 pub mod builtins;
-pub mod environment;
+pub mod env;
 
-pub use environment::Environment;
+pub use env::Env;
 
+use crate::checker::{Checker, InferCtx, TyEnv};
+use crate::diagnostics::{Error, ErrorKind, Result};
 use crate::err;
-use crate::error::{Error, ErrorKind, Result};
-use crate::interpreter::environment::EnvironmentBuilder;
+use crate::interpreter::env::EnvBuilder;
 use crate::lexer::Lexer;
-use crate::model::{Expression, Located, Statement, Token, TokenKind, TokenValue, Value};
+use crate::model::typed_stmt::TypedStmt;
+use crate::model::{Located, Token, TokenKind, TokenValue, TypedExpr, TypedExprKind, Value};
 use crate::parser::Parser;
 use std::cell::RefCell;
 use std::convert::TryInto;
@@ -16,38 +18,38 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub struct Interpreter {
-    environment: Rc<RefCell<Environment>>,
+    environment: Rc<RefCell<Env>>,
     current_file: Option<PathBuf>,
 }
 
 impl Interpreter {
-    pub const fn new(environment: Rc<RefCell<Environment>>) -> Self {
+    pub const fn new(environment: Rc<RefCell<Env>>) -> Self {
         Self {
             environment,
             current_file: None,
         }
     }
 
-    pub const fn with_file(environment: Rc<RefCell<Environment>>, file: Option<PathBuf>) -> Self {
+    pub const fn with_file(environment: Rc<RefCell<Env>>, file: PathBuf) -> Self {
         Self {
             environment,
-            current_file: file,
+            current_file: Some(file),
         }
     }
 
-    pub fn interpret(&mut self, statements: Vec<Located<Statement>>) -> Result<()> {
-        for statement in statements {
-            self.execute(statement)?;
+    pub fn interpret(&mut self, stmts: Vec<Located<TypedStmt>>) -> Result<()> {
+        for stmt in stmts {
+            self.execute(stmt)?;
         }
         Ok(())
     }
 
-    fn execute(&mut self, statement: Located<Statement>) -> Result<()> {
-        match statement.node {
-            Statement::FunctionDeclaration { .. } => {
+    fn execute(&mut self, stmt: Located<TypedStmt>) -> Result<()> {
+        match stmt.node {
+            TypedStmt::FunctionDeclaration { .. } => {
                 todo!()
             }
-            Statement::FunctionDefinition {
+            TypedStmt::FunctionDefinition {
                 name,
                 parameter,
                 body,
@@ -55,12 +57,12 @@ impl Interpreter {
                 let name: String = name.node.get_identifier_name().ok_or_else(|| {
                     Error::with_help(
                         ErrorKind::InvalidToken,
-                        statement.location.clone(),
+                        stmt.loc.clone(),
                         "Function name must be an identifier",
                     )
                 })?;
 
-                let environment = EnvironmentBuilder::default()
+                let environment = EnvBuilder::default()
                     .parent(self.environment.clone())
                     .build();
                 self.environment.borrow_mut().set(
@@ -68,34 +70,31 @@ impl Interpreter {
                     Value::Function {
                         parameter,
                         body,
-                        environment,
+                        env: environment,
                     },
                 );
                 Ok(())
             }
-            Statement::Expression { expression } => {
-                self.evaluate(expression)?;
+            TypedStmt::Expr { expr } => {
+                self.evaluate(expr)?;
                 Ok(())
             }
-            Statement::Procedure {
-                name: _,
-                statements,
-            } => {
+            TypedStmt::Procedure { name: _, stmts } => {
                 let old_environment = self.environment.clone();
-                let function_environment = EnvironmentBuilder::default()
+                let function_environment = EnvBuilder::default()
                     .impure()
                     .parent(self.environment.clone())
                     .build();
 
                 self.environment = function_environment;
-                for statement in statements {
-                    self.execute(statement)?;
+                for stmt in stmts {
+                    self.execute(stmt)?;
                 }
                 self.environment = old_environment;
 
                 Ok(())
             }
-            Statement::Use { path } => {
+            TypedStmt::Use { path } => {
                 let mut relative_path = String::new();
                 for (i, part) in path.iter().enumerate() {
                     if let TokenValue::Identifier(ref s) = part.node.value {
@@ -106,7 +105,7 @@ impl Interpreter {
                     } else {
                         return Err(Error::with_help(
                             ErrorKind::InvalidArguments,
-                            part.location.clone(),
+                            part.loc.clone(),
                             "Import path must be identifiers",
                         ));
                     }
@@ -123,7 +122,7 @@ impl Interpreter {
                 let source = read_to_string(&file_path).map_err(|_| {
                     Error::with_help(
                         ErrorKind::InvalidArguments,
-                        path[0].location.clone(),
+                        path[0].loc.clone(),
                         format!("Could not read import file: {}", file_path.display()),
                     )
                 })?;
@@ -133,17 +132,21 @@ impl Interpreter {
                 let mut parser = Parser::new();
                 let ast = parser.parse(tokens)?;
 
+                let mut ctx = InferCtx::new();
+                let mut checker = Checker::with_file(TyEnv::root(&mut ctx), ctx, file_path.clone());
+                let ast = checker.check(ast).stmts?;
+
                 let prev_file = self.current_file.take();
                 self.current_file = Some(file_path);
                 let result = self.interpret(ast);
                 self.current_file = prev_file;
                 result
             }
-            Statement::VariableDefinition { name, body } => {
+            TypedStmt::VariableDefinition { name, body } => {
                 let name: String = name.node.get_identifier_name().ok_or_else(|| {
                     Error::with_help(
                         ErrorKind::InvalidToken,
-                        statement.location.clone(),
+                        stmt.loc.clone(),
                         "Function name must be an identifier",
                     )
                 })?;
@@ -155,59 +158,62 @@ impl Interpreter {
         }
     }
 
-    fn evaluate(&mut self, expression: Located<Expression>) -> Result<Value> {
-        match expression.node {
-            Expression::Unary {
-                operator,
-                expression,
-            } => self.evaluate_unary(operator, *expression),
-            Expression::Binary {
+    fn evaluate(&mut self, expr: Located<TypedExpr>) -> Result<Value> {
+        match expr.node.kind {
+            TypedExprKind::Unary { op: operator, expr } => self.evaluate_unary(operator, *expr),
+            TypedExprKind::Binary {
                 left,
-                operator,
+                op: operator,
                 right,
             } => self.evaluate_binary(*left, operator, *right),
-            Expression::Call { function, argument } => self.evaluate_call(*function, *argument),
-            Expression::Identifier { token } => self.evaluate_identifier(&token),
-            Expression::If {
+            TypedExprKind::Call {
+                function,
+                arg: argument,
+            } => self.evaluate_call(*function, *argument),
+            TypedExprKind::Identifier { token } => self.evaluate_identifier(&token),
+            TypedExprKind::If {
                 branches,
                 otherwise,
             } => self.evaluate_if(branches, *otherwise),
-            Expression::Lambda { parameter, body } => self.evaluate_lambda(parameter, *body),
-            Expression::Literal { token } => (&token).try_into(),
+            TypedExprKind::Lambda {
+                param: parameter,
+                body,
+            } => self.evaluate_lambda(parameter, *body),
+            TypedExprKind::Literal { token } => (&token).try_into(),
         }
     }
 
     fn evaluate_unary(
         &mut self,
         operator: Located<Token>,
-        expression: Located<Expression>,
+        expr: Located<TypedExpr>,
     ) -> Result<Value> {
         match operator.node.kind {
             TokenKind::Bang => {
-                let value = self.evaluate(expression)?;
+                let value = self.evaluate(expr)?;
                 match self.force(value)? {
                     Value::Boolean(b) => Ok(Value::Boolean(!b)),
                     _ => err!(
                         ErrorKind::InvalidArguments,
-                        operator.location,
+                        operator.loc,
                         "Invalid type for logical NOT",
                     ),
                 }
             }
             TokenKind::Minus => {
-                let value = self.evaluate(expression)?;
+                let value = self.evaluate(expr)?;
                 match self.force(value)? {
                     Value::Integer(i) => Ok(Value::Integer(-i)),
                     _ => err!(
                         ErrorKind::InvalidArguments,
-                        operator.location,
+                        operator.loc,
                         "Invalid type for negation",
                     ),
                 }
             }
             _ => err!(
-                ErrorKind::UnsupportedExpression,
-                operator.location.clone(),
+                ErrorKind::UnsupportedExpr,
+                operator.loc.clone(),
                 format!("Unsupported operator: {:?}", operator.node.kind),
             ),
         }
@@ -215,9 +221,9 @@ impl Interpreter {
 
     fn evaluate_binary(
         &mut self,
-        left: Located<Expression>,
+        left: Located<TypedExpr>,
         operator: Located<Token>,
-        right: Located<Expression>,
+        right: Located<TypedExpr>,
     ) -> Result<Value> {
         let left_value = self.evaluate(left)?;
         let right_value = self.evaluate(right)?;
@@ -228,18 +234,18 @@ impl Interpreter {
             (TokenKind::Plus, Value::Integer(l), Value::Integer(r)) => l
                 .checked_add(r)
                 .map(Value::Integer)
-                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.location.clone())),
+                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
             (TokenKind::Plus, Value::String(l), Value::String(r)) => Ok(Value::String(l + &r)),
 
             (TokenKind::Minus, Value::Integer(l), Value::Integer(r)) => l
                 .checked_sub(r)
                 .map(Value::Integer)
-                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.location.clone())),
+                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
 
             (TokenKind::Star, Value::Integer(l), Value::Integer(r)) => l
                 .checked_mul(r)
                 .map(Value::Integer)
-                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.location.clone())),
+                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
 
             (TokenKind::StarStar, Value::Integer(l), Value::Integer(r)) => {
                 let exp = match u32::try_from(r) {
@@ -247,11 +253,11 @@ impl Interpreter {
                     Err(_) if (0..=1).contains(&l) => return Ok(Value::Integer(l)),
                     Err(_) => {
                         return if r > 0 {
-                            err!(ErrorKind::Overflow, operator.location, "Exponent too large")
+                            err!(ErrorKind::Overflow, operator.loc, "Exponent too large")
                         } else {
                             err!(
                                 ErrorKind::InvalidArguments,
-                                operator.location,
+                                operator.loc,
                                 "Exponent must be non-negative"
                             )
                         };
@@ -259,12 +265,12 @@ impl Interpreter {
                 };
                 l.checked_pow(exp)
                     .map(Value::Integer)
-                    .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.location.clone()))
+                    .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone()))
             }
 
             (TokenKind::Slash, Value::Integer(l), Value::Integer(r)) => {
                 if r == 0 {
-                    err!(ErrorKind::DivisionByZero, operator.location)
+                    err!(ErrorKind::DivisionByZero, operator.loc)
                 } else {
                     Ok(Value::Integer(l / r))
                 }
@@ -272,7 +278,7 @@ impl Interpreter {
 
             (TokenKind::Percent, Value::Integer(l), Value::Integer(r)) => {
                 if r == 0 {
-                    err!(ErrorKind::DivisionByZero, operator.location)
+                    err!(ErrorKind::DivisionByZero, operator.loc)
                 } else {
                     Ok(Value::Integer(l % r))
                 }
@@ -335,7 +341,7 @@ impl Interpreter {
 
             (op, left, right) => err!(
                 ErrorKind::InvalidArguments,
-                operator.location,
+                operator.loc,
                 format!("{:?} and {:?} have invalid types for {:?}", left, right, op),
             ),
         }
@@ -343,29 +349,28 @@ impl Interpreter {
 
     fn evaluate_call(
         &mut self,
-        function: Located<Expression>,
-        argument: Located<Expression>,
+        function: Located<TypedExpr>,
+        argument: Located<TypedExpr>,
     ) -> Result<Value> {
-        let location = function.location.clone();
+        let loc = function.loc.clone();
         let function_value = self.evaluate(function)?;
 
         match self.force(function_value)? {
             Value::Function {
                 parameter,
                 body,
-                environment,
+                env: environment,
             } => {
                 let old_environment = self.environment.clone();
-                let function_environment =
-                    EnvironmentBuilder::default().parent(environment).build();
+                let function_environment = EnvBuilder::default().parent(environment).build();
 
                 let parameter_name = parameter
                     .node
                     .get_identifier_name()
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidToken, parameter.location))?;
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidToken, parameter.loc))?;
                 let thunk = Value::Thunk {
-                    expression: argument,
-                    environment: self.environment.clone(),
+                    expr: argument,
+                    env: self.environment.clone(),
                 };
                 function_environment.borrow_mut().set(parameter_name, thunk);
 
@@ -375,12 +380,10 @@ impl Interpreter {
 
                 Ok(res)
             }
-            Value::BuiltinFunction { function } => {
-                function.call(self.evaluate(argument)?, location)
-            }
+            Value::BuiltinFunction { function } => function.call(self.evaluate(argument)?, loc),
             _ => err!(
-                ErrorKind::ExpectedExpression,
-                location,
+                ErrorKind::ExpectedExpr,
+                loc,
                 "Tried to invoke a non-function type",
             ),
         }
@@ -389,29 +392,26 @@ impl Interpreter {
     fn evaluate_identifier(&mut self, token: &Located<Token>) -> Result<Value> {
         match &token.node.value {
             TokenValue::Identifier(name) => {
-                let value = self
-                    .environment
-                    .borrow()
-                    .get(name, token.location.clone())?;
+                let value = self.environment.borrow().get(name, &token.loc)?;
 
-                if let Value::BuiltinEffect { effect } = value {
-                    return effect.call(token.location.clone());
+                if let Value::BuiltinAction { effect } = value {
+                    return effect.call(token.loc.clone());
                 }
                 self.force(value)
             }
-            _ => err!(ErrorKind::UnsupportedExpression, token.location.clone()),
+            _ => err!(ErrorKind::UnsupportedExpr, token.loc.clone()),
         }
     }
 
     fn evaluate_if(
         &mut self,
-        branches: Vec<(Located<Expression>, Located<Expression>)>,
-        otherwise: Located<Expression>,
+        branches: Vec<(Located<TypedExpr>, Located<TypedExpr>)>,
+        otherwise: Located<TypedExpr>,
     ) -> Result<Value> {
-        for (condition, expression) in branches {
+        for (condition, expr) in branches {
             let value = self.evaluate(condition)?;
             if matches!(self.force(value)?, Value::Boolean(true)) {
-                return self.evaluate(expression);
+                return self.evaluate(expr);
             }
         }
         self.evaluate(otherwise)
@@ -420,20 +420,20 @@ impl Interpreter {
     fn evaluate_lambda(
         &self,
         parameter: Located<Token>,
-        body: Located<Expression>,
+        body: Located<TypedExpr>,
     ) -> Result<Value> {
         if TokenKind::Identifier == parameter.node.kind {
             Ok(Value::Function {
                 parameter,
                 body,
-                environment: EnvironmentBuilder::default()
+                env: EnvBuilder::default()
                     .parent(self.environment.clone())
                     .build(),
             })
         } else {
             err!(
                 ErrorKind::InvalidToken,
-                parameter.location,
+                parameter.loc,
                 "Expected an identifier"
             )
         }
@@ -442,12 +442,12 @@ impl Interpreter {
     fn force(&mut self, value: Value) -> Result<Value> {
         match value {
             Value::Thunk {
-                expression,
-                environment,
+                expr,
+                env: environment,
             } => {
                 let old_environment = self.environment.clone();
                 self.environment = environment;
-                let value = self.evaluate(expression)?;
+                let value = self.evaluate(expr)?;
                 self.environment = old_environment;
                 self.force(value)
             }

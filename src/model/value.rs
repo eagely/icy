@@ -1,9 +1,9 @@
 use super::Located;
+use crate::diagnostics::{ErrorKind, Result};
 use crate::err;
-use crate::error::{ErrorKind, Result};
-use crate::interpreter::builtins::{BuiltinEffect, BuiltinFunction};
-use crate::interpreter::environment::Environment;
-use crate::model::Expression;
+use crate::interpreter::builtins::{BuiltinAction, BuiltinFunction};
+use crate::interpreter::env::Env;
+use crate::model::TypedExpr;
 use crate::model::{Token, TokenValue};
 use std::cell::RefCell;
 use std::fmt::{Debug, Display, Formatter};
@@ -18,23 +18,23 @@ pub enum Value {
     String(String),
     Function {
         parameter: Located<Token>,
-        body: Located<Expression>,
-        environment: Rc<RefCell<Environment>>,
+        body: Located<TypedExpr>,
+        env: Rc<RefCell<Env>>,
     },
     BuiltinFunction {
         function: BuiltinFunction,
     },
-    BuiltinEffect {
-        effect: BuiltinEffect,
+    BuiltinAction {
+        effect: BuiltinAction,
     },
     Thunk {
-        expression: Located<Expression>,
-        environment: Rc<RefCell<Environment>>,
+        expr: Located<TypedExpr>,
+        env: Rc<RefCell<Env>>,
     },
 }
 
 impl TryFrom<&Located<Token>> for Value {
-    type Error = crate::error::Error;
+    type Error = crate::diagnostics::Error;
     fn try_from(value: &Located<Token>) -> Result<Self> {
         match &value.node.value {
             TokenValue::Boolean(boolean) => Ok(Self::Boolean(*boolean)),
@@ -44,7 +44,7 @@ impl TryFrom<&Located<Token>> for Value {
             TokenValue::String(string) => Ok(Self::String(string.clone())),
             _ => err!(
                 ErrorKind::InvalidToken,
-                value.location.clone(),
+                value.loc.clone(),
                 "Token could not be converted into a value.",
             ),
         }
@@ -66,9 +66,9 @@ impl Debug for Value {
                 "Function {{ parameter: {parameter:?}, body: {body:?}, ... }}"
             ),
             Self::BuiltinFunction { function } => write!(f, "BuiltinFunction({})", function.name()),
-            Self::BuiltinEffect { effect } => write!(f, "BuiltinEffect({})", effect.name()),
-            Self::Thunk { expression, .. } => {
-                write!(f, "Thunk {{ expression: {expression:?}, ... }}")
+            Self::BuiltinAction { effect } => write!(f, "BuiltinAction({})", effect.name()),
+            Self::Thunk { expr, .. } => {
+                write!(f, "Thunk {{ expression: {expr:?}, ... }}")
             }
         }
     }
@@ -89,9 +89,9 @@ impl Display for Value {
                 "Function {{ parameter: {parameter}, body: {body:?}, ... }}"
             ),
             Self::BuiltinFunction { function } => write!(f, "BuiltinFunction({})", function.name()),
-            Self::BuiltinEffect { effect } => write!(f, "BuiltinEffect({})", effect.name()),
-            Self::Thunk { expression, .. } => {
-                write!(f, "Thunk {{ expression: {expression:?}, ... }}")
+            Self::BuiltinAction { effect } => write!(f, "BuiltinAction({})", effect.name()),
+            Self::Thunk { expr, .. } => {
+                write!(f, "Thunk {{ expression: {expr:?}, ... }}")
             }
         }
     }

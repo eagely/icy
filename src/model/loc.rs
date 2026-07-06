@@ -1,19 +1,19 @@
 use std::fmt::{Debug, Display, Formatter};
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct Location {
+pub struct Loc {
     pub row: usize,
-    pub column: usize,
+    pub col: usize,
 }
 
-impl Debug for Location {
+impl Debug for Loc {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        write!(f, "{:?}:{:?}", self.row + 1, self.column + 1)
+        write!(f, "{:?}:{:?}", self.row + 1, self.col + 1)
     }
 }
 
-impl Display for Location {
+impl Display for Loc {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        write!(f, "{}:{}", self.row + 1, self.column + 1)
+        write!(f, "{}:{}", self.row + 1, self.col + 1)
     }
 }

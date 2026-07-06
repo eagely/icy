@@ -1,6 +1,6 @@
+use crate::diagnostics::{Error, ErrorKind, Result};
 use crate::err;
-use crate::error::{Error, ErrorKind, Result};
-use crate::model::{Located, LocatedExt, Location, Token, TokenKind, TokenValue};
+use crate::model::{Loc, Located, LocatedExt, Token, TokenKind, TokenValue};
 use std::rc::Rc;
 
 pub struct Lexer {
@@ -41,7 +41,7 @@ impl Lexer {
                 }
                 continue;
             }
-            tokens.push(self.consume_token(c)?.at(self.location()));
+            tokens.push(self.consume_token(c)?.at(self.loc()));
             self.advance();
         }
         Ok(tokens)
@@ -68,10 +68,10 @@ impl Lexer {
         self.index += 1;
     }
 
-    fn location(&self) -> Rc<Location> {
-        Rc::new(Location {
+    fn loc(&self) -> Rc<Loc> {
+        Rc::new(Loc {
             row: self.row,
-            column: self.index.saturating_sub(self.bol),
+            col: self.index.saturating_sub(self.bol),
         })
     }
 
@@ -138,7 +138,7 @@ impl Lexer {
                 '\'' => {
                     return err!(
                         ErrorKind::ReservedToken,
-                        self.location(),
+                        self.loc(),
                         "The single quote ' is reseved for future use.",
                     );
                 }
@@ -210,7 +210,7 @@ impl Lexer {
                         TokenValue::Float(
                             number
                                 .parse()
-                                .map_err(|_| Error::new(ErrorKind::NotANumber, self.location()))?,
+                                .map_err(|_| Error::new(ErrorKind::NotANumber, self.loc()))?,
                         ),
                     ));
                 }
@@ -225,7 +225,7 @@ impl Lexer {
             TokenValue::Integer(
                 number
                     .parse()
-                    .map_err(|_| Error::new(ErrorKind::NotANumber, self.location()))?,
+                    .map_err(|_| Error::new(ErrorKind::NotANumber, self.loc()))?,
             ),
         ))
     }
@@ -243,7 +243,7 @@ impl Lexer {
         }
         err!(
             ErrorKind::UnterminatedString,
-            self.location(),
+            self.loc(),
             "Expected a \" after this string.",
         )
     }

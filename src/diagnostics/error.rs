@@ -1,109 +1,112 @@
-pub type Result<T> = std::result::Result<T, Error>;
-
-use crate::model::Location;
-use std::{fmt::Display, rc::Rc};
+use crate::model::Loc;
+use std::{
+    fmt::{Display, Formatter},
+    rc::Rc,
+};
 
 #[macro_export]
 macro_rules! err {
-    ($kind:expr, $location:expr $(,)?) => {
-        Err($crate::error::Error::new($kind, $location))
+    ($kind:expr, $loc:expr $(,)?) => {
+        Err($crate::diagnostics::Error::new($kind, $loc))
     };
-    ($kind:expr, $location:expr, $help:expr $(,)?) => {
-        Err($crate::error::Error::with_help($kind, $location, $help))
+    ($kind:expr, $loc:expr, $help:expr $(,)?) => {
+        Err($crate::diagnostics::Error::with_help($kind, $loc, $help))
     };
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     DisallowedImpureCall,
     DivisionByZero,
-    ExpectedExpression,
+    ExpectedExpr,
     IncompleteIf,
+    InfiniteType,
     InvalidArguments,
     InvalidIdentifier,
     InvalidToken,
     IoError,
-    MismatchedTypes,
     MissingClosingParenthesis,
     MissingIdentifier,
     MissingParameter,
     NotANumber,
     Overflow,
     ReservedToken,
+    TypeMismatch,
     UndeclaredFunction,
     UnexpectedEndOfFile,
     UnexpectedToken,
     UnimplementedFunction,
-    UnsupportedExpression,
-    UnterminatedStatement,
+    UnsupportedExpr,
+    UnterminatedStmt,
     UnterminatedString,
 }
 
 #[derive(Debug)]
 pub struct Error {
     pub kind: ErrorKind,
-    pub location: Option<Rc<Location>>,
+    pub loc: Option<Rc<Loc>>,
     pub help: Option<String>,
 }
 
 impl Display for ErrorKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::DisallowedImpureCall => "Disallowed impure call",
             Self::DivisionByZero => "Division by zero",
-            Self::ExpectedExpression => "Expected expression",
+            Self::ExpectedExpr => "Expected expression",
             Self::IncompleteIf => "Incomplete if",
+            Self::InfiniteType => "Infinite type",
             Self::InvalidArguments => "Invalid arguments",
             Self::InvalidIdentifier => "Invalid identifier",
             Self::InvalidToken => "Invalid token",
             Self::IoError => "IO Error",
-            Self::MismatchedTypes => "Mismatched types",
             Self::MissingClosingParenthesis => "Missing closing parenthesis",
             Self::MissingIdentifier => "Missing identifier",
             Self::MissingParameter => "Missing parameter",
             Self::NotANumber => "Not a number",
             Self::Overflow => "Overflow",
             Self::ReservedToken => "Reserved token",
+            Self::TypeMismatch => "Mismatched types",
             Self::UndeclaredFunction => "Undeclared function",
             Self::UnexpectedEndOfFile => "Unexpected end of file",
             Self::UnexpectedToken => "Unexpected token",
             Self::UnimplementedFunction => "Unimplemented function",
-            Self::UnsupportedExpression => "Unsupported Expression",
+            Self::UnsupportedExpr => "Unsupported expression",
             Self::UnterminatedString => "Unterminated string",
-            Self::UnterminatedStatement => "Unterminated use",
+            Self::UnterminatedStmt => "Unterminated statement",
         };
         write!(f, "{message}")
     }
 }
 
 impl Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let location_str = &self.location.as_ref().map_or_else(
-            || "at unknown location (probably end of file)".to_string(),
-            |location| format!("at {location}"),
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let loc_str = &self.loc.as_ref().map_or_else(
+            || "at unknown loc (probably end of file)".to_string(),
+            |loc| format!("at {loc}"),
         );
 
         if let Some(help) = &self.help {
-            write!(f, "{} {}\nHelp: {}", self.kind, location_str, help)
+            write!(f, "{} {}\nHelp: {}", self.kind, loc_str, help)
         } else {
-            write!(f, "{} {}", self.kind, location_str)
+            write!(f, "{} {}", self.kind, loc_str)
         }
     }
 }
 
 impl Error {
-    pub const fn new(kind: ErrorKind, location: Rc<Location>) -> Self {
+    pub const fn new(kind: ErrorKind, loc: Rc<Loc>) -> Self {
         Self {
             kind,
-            location: Some(location),
+            loc: Some(loc),
             help: None,
         }
     }
 
-    pub fn with_help(kind: ErrorKind, location: Rc<Location>, help: impl Into<String>) -> Self {
+    pub fn with_help(kind: ErrorKind, loc: Rc<Loc>, help: impl Into<String>) -> Self {
         Self {
             kind,
-            location: Some(location),
+            loc: Some(loc),
             help: Some(help.into()),
         }
     }
@@ -113,7 +116,7 @@ impl From<ErrorKind> for Error {
     fn from(kind: ErrorKind) -> Self {
         Self {
             kind,
-            location: None,
+            loc: None,
             help: None,
         }
     }

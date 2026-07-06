@@ -1,10 +1,10 @@
-expression = declaration ;
+expr = declaration ;
 use = "use" IDENTIFIER { "." IDENTIFIER };
 declaration = IDENTIFIER { "_" | IDENTIFIER } | lambda ;
-lambda = { IDENTIFIER } "$" expression | definition ;
-definition = IDENTIFIER { primary } "=" expression | if ;
-if = "if" expression "then" expression { "elif" expression expression } "else" expression | binary ;
+lambda = { IDENTIFIER } "$" expr | definition ;
+definition = IDENTIFIER { primary } "=" expr | if ;
+if = "if" expr "then" expr { "elif" expr expr } "else" expr | binary ;
 binary = unary { ( IDENTIFIER | OPERATOR ) unary } ;
 unary = ( "!" | "-" ) unary | call;
 call = IDENTIFIER { primary } ;
-primary = "true" | "false" | "null" | "(" expression ")" | NUMBER | STRING | IDENTIFIER ;
+primary = "true" | "false" | "null" | "(" expr ")" | NUMBER | STRING | IDENTIFIER ;
