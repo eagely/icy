@@ -1,4 +1,5 @@
-use super::{Located, Token, TypedExpr, located::LocatedExt};
+use super::{Located, Token, TypedExpr};
+use std::{path::Path, rc::Rc};
 
 #[derive(Debug)]
 pub enum TypedStmt {
@@ -19,16 +20,12 @@ pub enum TypedStmt {
         stmts: Vec<Located<Self>>,
     },
     Use {
-        path: Vec<Located<Token>>,
+        path: Located<Rc<Path>>,
+        name: String,
+        public: bool,
     },
     VariableDefinition {
         name: Located<Token>,
         body: Located<TypedExpr>,
     },
-}
-
-impl LocatedExt<Self> for TypedStmt {
-    fn at(self, loc: std::rc::Rc<super::Loc>) -> super::Located<Self> {
-        Located { node: self, loc }
-    }
 }

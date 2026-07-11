@@ -16,9 +16,11 @@ macro_rules! err {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ErrorKind {
+    CircularImport,
     DisallowedImpureCall,
     DivisionByZero,
     ExpectedExpr,
+    ImportError,
     IncompleteIf,
     InfiniteType,
     InvalidArguments,
@@ -28,9 +30,12 @@ pub enum ErrorKind {
     MissingClosingParenthesis,
     MissingIdentifier,
     MissingParameter,
+    ModuleNotFound,
+    ModuleReadError,
     NotANumber,
     Overflow,
     ReservedToken,
+    StrayVisibilityModifier,
     TypeMismatch,
     UndeclaredFunction,
     UnexpectedEndOfFile,
@@ -51,9 +56,11 @@ pub struct Error {
 impl Display for ErrorKind {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let message = match self {
+            Self::CircularImport => "Circular import",
             Self::DisallowedImpureCall => "Disallowed impure call",
             Self::DivisionByZero => "Division by zero",
             Self::ExpectedExpr => "Expected expression",
+            Self::ImportError => "Import error",
             Self::IncompleteIf => "Incomplete if",
             Self::InfiniteType => "Infinite type",
             Self::InvalidArguments => "Invalid arguments",
@@ -63,9 +70,12 @@ impl Display for ErrorKind {
             Self::MissingClosingParenthesis => "Missing closing parenthesis",
             Self::MissingIdentifier => "Missing identifier",
             Self::MissingParameter => "Missing parameter",
+            Self::ModuleNotFound => "Module not found",
+            Self::ModuleReadError => "Module read error",
             Self::NotANumber => "Not a number",
             Self::Overflow => "Overflow",
             Self::ReservedToken => "Reserved token",
+            Self::StrayVisibilityModifier => "Stray visibility modifier",
             Self::TypeMismatch => "Mismatched types",
             Self::UndeclaredFunction => "Undeclared function",
             Self::UnexpectedEndOfFile => "Unexpected end of file",

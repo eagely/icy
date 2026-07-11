@@ -1,4 +1,11 @@
-use std::fmt::{Display, Formatter};
+use std::{
+    collections::HashMap,
+    fmt::{Display, Formatter},
+    path::Path,
+    rc::Rc,
+};
+
+use crate::checker::Scheme;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ty {
@@ -7,8 +14,17 @@ pub enum Ty {
     Str,
     Float,
     Unit,
-    Arrow { param: Box<Self>, ret: Box<Self> },
-    Action { ret: Box<Self> },
+    Arrow {
+        param: Box<Self>,
+        ret: Box<Self>,
+    },
+    Action {
+        ret: Box<Self>,
+    },
+    Module {
+        path: Rc<Path>,
+        exports: Rc<HashMap<String, Scheme>>,
+    },
     Var(usize),
 }
 
@@ -20,12 +36,13 @@ impl Display for Ty {
             Self::Str => write!(f, "Str"),
             Self::Float => write!(f, "Float"),
             Self::Unit => write!(f, "()"),
-            Self::Var(id) => write!(f, "'t{id}"),
             Self::Arrow { param, ret } => match param.as_ref() {
                 Self::Arrow { .. } => write!(f, "({param}) -> {ret}"),
                 _ => write!(f, "{param} -> {ret}"),
             },
             Self::Action { ret } => write!(f, "Action<{ret}>"),
+            Self::Module { path, exports } => write!(f, "Module<{path:?}> : {exports:?}"),
+            Self::Var(id) => write!(f, "'t{id}"),
         }
     }
 }

@@ -1,5 +1,5 @@
 expr = declaration ;
-use = "use" IDENTIFIER { "." IDENTIFIER };
+use = ["pub"] "use" IDENTIFIER { "." IDENTIFIER };
 declaration = IDENTIFIER { "_" | IDENTIFIER } | lambda ;
 lambda = { IDENTIFIER } "$" expr | definition ;
 definition = IDENTIFIER { primary } "=" expr | if ;

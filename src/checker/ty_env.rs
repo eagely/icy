@@ -1,6 +1,6 @@
 use super::{InferCtx, Scheme};
 use crate::model::Ty;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, hash::Hash, rc::Rc};
 
 pub struct TyEnv {
     pub bindings: HashMap<String, Scheme>,
@@ -29,8 +29,11 @@ impl TyEnv {
             }),
         );
         Rc::new(RefCell::new(Self {
-            bindings,
-            parent: None,
+            bindings: HashMap::new(),
+            parent: Some(Rc::new(RefCell::new(Self {
+                bindings,
+                parent: None,
+            }))),
         }))
     }
 

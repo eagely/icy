@@ -3,45 +3,61 @@ pub mod env;
 
 pub use env::Env;
 
-use crate::checker::{Checker, InferCtx, TyEnv};
-use crate::diagnostics::{Error, ErrorKind, Result};
-use crate::err;
-use crate::interpreter::env::EnvBuilder;
-use crate::lexer::Lexer;
-use crate::model::typed_stmt::TypedStmt;
-use crate::model::{Located, Token, TokenKind, TokenValue, TypedExpr, TypedExprKind, Value};
-use crate::parser::Parser;
-use std::cell::RefCell;
-use std::convert::TryInto;
-use std::fs::read_to_string;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use crate::{
+    diagnostics::{Error, ErrorKind, Result, Warning},
+    err,
+    interpreter::env::EnvBuilder,
+    model::{
+        Located, Token, TokenKind, TokenValue, TypedExpr, TypedExprKind, Value,
+        typed_stmt::TypedStmt,
+    },
+};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    convert::TryInto,
+    mem::take,
+    path::Path,
+    rc::Rc,
+};
 
 pub struct Interpreter {
     environment: Rc<RefCell<Env>>,
-    current_file: Option<PathBuf>,
+    deps: HashMap<Rc<Path>, Rc<HashMap<String, Value>>>,
+    warnings: Vec<Warning>,
+    private_names: HashSet<String>,
+}
+
+pub struct InterpreterResult {
+    pub exports: HashMap<String, Value>,
+    pub warnings: Vec<Warning>,
 }
 
 impl Interpreter {
-    pub const fn new(environment: Rc<RefCell<Env>>) -> Self {
+    pub fn new(
+        environment: Rc<RefCell<Env>>,
+        deps: HashMap<Rc<Path>, Rc<HashMap<String, Value>>>,
+    ) -> Self {
         Self {
             environment,
-            current_file: None,
+            deps,
+            warnings: Vec::new(),
+            private_names: HashSet::new(),
         }
     }
 
-    pub const fn with_file(environment: Rc<RefCell<Env>>, file: PathBuf) -> Self {
-        Self {
-            environment,
-            current_file: Some(file),
-        }
-    }
-
-    pub fn interpret(&mut self, stmts: Vec<Located<TypedStmt>>) -> Result<()> {
+    pub fn interpret(&mut self, stmts: Vec<Located<TypedStmt>>) -> Result<InterpreterResult> {
         for stmt in stmts {
             self.execute(stmt)?;
         }
-        Ok(())
+        let identifiers = take(&mut self.environment.borrow_mut().identifiers);
+        Ok(InterpreterResult {
+            exports: identifiers
+                .into_iter()
+                .filter(|(name, _)| !self.private_names.contains(name))
+                .collect(),
+            warnings: take(&mut self.warnings),
+        })
     }
 
     fn execute(&mut self, stmt: Located<TypedStmt>) -> Result<()> {
@@ -82,7 +98,6 @@ impl Interpreter {
             TypedStmt::Procedure { name: _, stmts } => {
                 let old_environment = self.environment.clone();
                 let function_environment = EnvBuilder::default()
-                    .impure()
                     .parent(self.environment.clone())
                     .build();
 
@@ -94,53 +109,27 @@ impl Interpreter {
 
                 Ok(())
             }
-            TypedStmt::Use { path } => {
-                let mut relative_path = String::new();
-                for (i, part) in path.iter().enumerate() {
-                    if let TokenValue::Identifier(ref s) = part.node.value {
-                        if i > 0 {
-                            relative_path.push('/');
-                        }
-                        relative_path.push_str(s);
-                    } else {
-                        return Err(Error::with_help(
-                            ErrorKind::InvalidArguments,
-                            part.loc.clone(),
-                            "Import path must be identifiers",
-                        ));
-                    }
-                }
-                relative_path.push_str(".icy");
-
-                let base_dir = self
-                    .current_file
-                    .as_ref()
-                    .and_then(|p| p.parent().map(Path::to_path_buf))
-                    .unwrap_or_else(|| PathBuf::from("."));
-                let file_path = base_dir.join(&relative_path);
-
-                let source = read_to_string(&file_path).map_err(|_| {
+            TypedStmt::Use { path, name, public } => {
+                let exports = self.deps.get(&path.node).cloned().ok_or_else(|| {
                     Error::with_help(
-                        ErrorKind::InvalidArguments,
-                        path[0].loc.clone(),
-                        format!("Could not read import file: {}", file_path.display()),
+                        ErrorKind::ModuleNotFound,
+                        path.loc,
+                        format!("Internal error: module {:?} not found in deps", path.node),
                     )
                 })?;
+                self.environment.borrow_mut().set(
+                    name.clone(),
+                    Value::Module {
+                        path: path.node,
+                        exports,
+                    },
+                );
 
-                let mut lexer = Lexer::new();
-                let tokens = lexer.lex(&source)?;
-                let mut parser = Parser::new();
-                let ast = parser.parse(tokens)?;
+                if !public {
+                    self.private_names.insert(name);
+                }
 
-                let mut ctx = InferCtx::new();
-                let mut checker = Checker::with_file(TyEnv::root(&mut ctx), ctx, file_path.clone());
-                let ast = checker.check(ast).stmts?;
-
-                let prev_file = self.current_file.take();
-                self.current_file = Some(file_path);
-                let result = self.interpret(ast);
-                self.current_file = prev_file;
-                result
+                Ok(())
             }
             TypedStmt::VariableDefinition { name, body } => {
                 let name: String = name.node.get_identifier_name().ok_or_else(|| {
@@ -180,6 +169,7 @@ impl Interpreter {
                 body,
             } => self.evaluate_lambda(parameter, *body),
             TypedExprKind::Literal { token } => (&token).try_into(),
+            TypedExprKind::Member { receiver, field } => self.evaluate_member(*receiver, field),
         }
     }
 
@@ -436,6 +426,30 @@ impl Interpreter {
                 parameter.loc,
                 "Expected an identifier"
             )
+        }
+    }
+
+    fn evaluate_member(
+        &mut self,
+        receiver: Located<TypedExpr>,
+        field: Located<String>,
+    ) -> Result<Value> {
+        let loc = receiver.loc.clone();
+        match *Box::new(self.evaluate(receiver)?) {
+            Value::Module { path, exports } => exports.get(&field.node).cloned().ok_or_else(|| {
+                Error::with_help(
+                    ErrorKind::ModuleNotFound,
+                    loc,
+                    format!("No '{}' exported from module {path:?}", field.node),
+                )
+            }),
+            other => {
+                return err!(
+                    ErrorKind::UnsupportedExpr,
+                    loc,
+                    format!("Cannot access '.{}' on type {other}", field.node)
+                );
+            }
         }
     }
 

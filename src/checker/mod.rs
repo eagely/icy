@@ -8,56 +8,53 @@ pub use infer_ctx::InferCtx;
 pub use scheme::Scheme;
 pub use ty_env::TyEnv;
 
-use crate::diagnostics::{Error, ErrorKind, Result, Warning, WarningKind};
-use crate::err;
-use crate::lexer::Lexer;
-use crate::model::typed_stmt::TypedStmt;
-use crate::model::{
-    Expr, Loc, Located, LocatedExt, Stmt, TokenKind, TokenValue, Ty, TypedExpr, TypedExprKind,
+use crate::{
+    diagnostics::{Error, ErrorKind, Result, Warning, WarningKind},
+    err,
+    model::{
+        Expr, Loc, Located, LocatedExt, Stmt, TokenKind, Ty, TypedExpr, TypedExprKind,
+        typed_stmt::TypedStmt,
+    },
 };
-use crate::parser::Parser;
-use std::cell::RefCell;
-use std::fs::read_to_string;
-use std::mem::take;
-use std::path::{Path, PathBuf};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
+    mem::take,
+    path::Path,
     rc::Rc,
 };
 
 pub struct Checker {
     env: Rc<RefCell<TyEnv>>,
     ctx: InferCtx,
-    current_file: Option<PathBuf>,
+    deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
     warnings: Vec<Warning>,
+    private_names: HashSet<String>,
 }
 
-pub struct CheckOutcome {
+pub struct CheckResult {
     pub stmts: Result<Vec<Located<TypedStmt>>>,
+    pub exports: HashMap<String, Scheme>,
     pub warnings: Vec<Warning>,
 }
 
 impl Checker {
-    pub const fn new(env: Rc<RefCell<TyEnv>>, ctx: InferCtx) -> Self {
+    pub fn new(
+        env: Rc<RefCell<TyEnv>>,
+        ctx: InferCtx,
+        deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
+    ) -> Self {
         Self {
             env,
             ctx,
-            current_file: None,
+            deps,
             warnings: Vec::new(),
+            private_names: HashSet::new(),
         }
     }
 
-    pub const fn with_file(env: Rc<RefCell<TyEnv>>, ctx: InferCtx, file: PathBuf) -> Self {
-        Self {
-            env,
-            ctx,
-            current_file: Some(file),
-            warnings: Vec::new(),
-        }
-    }
-
-    pub fn check(&mut self, stmts: Vec<Located<Stmt>>) -> CheckOutcome {
-        CheckOutcome {
+    pub fn check(&mut self, stmts: Vec<Located<Stmt>>) -> CheckResult {
+        CheckResult {
             stmts: (|| {
                 let stmts = stmts
                     .into_iter()
@@ -66,6 +63,10 @@ impl Checker {
                 self.check_constraints()?;
                 Ok(stmts)
             })(),
+            exports: take(&mut self.env.borrow_mut().bindings)
+                .into_iter()
+                .filter(|(name, _)| !self.private_names.contains(name))
+                .collect(),
             warnings: take(&mut self.warnings),
         }
     }
@@ -474,6 +475,30 @@ impl Checker {
 
                 (TypedExprKind::Lambda { param, body }, ty)
             }
+
+            Expr::Member { receiver, field } => {
+                let receiver = Box::new(self.infer_expr(*receiver)?);
+                let ty = match &receiver.node.ty {
+                    Ty::Module { path, exports } => {
+                        let scheme = exports.get(&field.node).ok_or_else(|| {
+                            Error::with_help(
+                                ErrorKind::ModuleNotFound,
+                                loc.clone(),
+                                format!("No '{}' exported from module {path:?}", field.node),
+                            )
+                        })?;
+                        self.instantiate(&scheme)
+                    }
+                    other => {
+                        return err!(
+                            ErrorKind::UnsupportedExpr,
+                            loc.clone(),
+                            format!("Cannot access '.{}' on type {other}", field.node)
+                        );
+                    }
+                };
+                (TypedExprKind::Member { receiver, field }, ty)
+            }
         };
         Ok(TypedExpr { kind, ty }.at(loc))
     }
@@ -560,53 +585,27 @@ impl Checker {
                 }
             }
 
-            Stmt::Use { path } => {
-                let mut relative_path = String::new();
-                for (i, part) in path.iter().enumerate() {
-                    if let TokenValue::Identifier(ref s) = part.node.value {
-                        if i > 0 {
-                            relative_path.push('/');
-                        }
-                        relative_path.push_str(s);
-                    } else {
-                        return Err(Error::with_help(
-                            ErrorKind::InvalidArguments,
-                            part.loc.clone(),
-                            "Import path must be identifiers",
-                        ));
-                    }
-                }
-                relative_path.push_str(".icy");
-
-                let base_dir = self
-                    .current_file
-                    .as_ref()
-                    .and_then(|p| p.parent().map(Path::to_path_buf))
-                    .unwrap_or_else(|| PathBuf::from("."));
-                let file_path = base_dir.join(&relative_path);
-
-                let source = read_to_string(&file_path).map_err(|_| {
+            Stmt::Use { path, name, public } => {
+                let exports = self.deps.get(&path.node).cloned().ok_or_else(|| {
                     Error::with_help(
-                        ErrorKind::InvalidArguments,
-                        path[0].loc.clone(),
-                        format!("Could not read import file: {}", file_path.display()),
+                        ErrorKind::ModuleNotFound,
+                        path.loc.clone(),
+                        format!("Internal error: module {:?} not found in deps", path.node),
                     )
                 })?;
+                self.env.borrow_mut().set_mono(
+                    name.clone(),
+                    Ty::Module {
+                        path: path.node.clone(),
+                        exports,
+                    },
+                );
 
-                let mut lexer = Lexer::new();
-                let tokens = lexer.lex(&source)?;
-                let mut parser = Parser::new();
-                let ast = parser.parse(tokens)?;
+                if !public {
+                    self.private_names.insert(name.clone());
+                }
 
-                let prev_file = self.current_file.take();
-                self.current_file = Some(file_path);
-                let outcome = self.check(ast);
-                self.current_file = prev_file;
-
-                self.warnings.extend(outcome.warnings);
-                outcome.stmts?;
-
-                TypedStmt::Use { path }
+                TypedStmt::Use { path, name, public }
             }
 
             Stmt::VariableDefinition { name, body } => {

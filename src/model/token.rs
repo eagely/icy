@@ -1,12 +1,9 @@
-use super::Loc;
 use super::Located;
-use super::LocatedExt;
 use super::TokenKind;
 use super::TokenValue;
 use crate::diagnostics::{Error, ErrorKind, Result};
 use crate::err;
 use std::fmt::{Debug, Display, Formatter};
-use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub struct Token {
@@ -17,15 +14,6 @@ pub struct Token {
 impl Token {
     pub const fn new(kind: TokenKind, value: TokenValue) -> Self {
         Self { kind, value }
-    }
-}
-
-impl LocatedExt<Self> for Token {
-    fn at(self, loc: Rc<Loc>) -> super::Located<Self> {
-        Located {
-            node: self,
-            loc,
-        }
     }
 }
 

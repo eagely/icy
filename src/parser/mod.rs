@@ -2,10 +2,12 @@ pub mod precedence;
 
 pub use precedence::Precedence;
 
-use crate::diagnostics::{ErrorKind, Result};
-use crate::err;
-use crate::model::{Expr, Loc, Located, LocatedExt, Stmt, Token, TokenKind};
-use std::rc::Rc;
+use crate::{
+    diagnostics::{Error, ErrorKind, Result},
+    err,
+    model::{Expr, Loc, Located, LocatedExt, Stmt, Token, TokenKind},
+};
+use std::{path::PathBuf, rc::Rc};
 
 macro_rules! consume {
     ($self:expr, $kind:path, $loc:expr) => {
@@ -87,11 +89,7 @@ impl Parser {
                 self.advance();
                 Ok(token)
             }
-            _ => err!(
-                ErrorKind::UnterminatedStmt,
-                token.loc,
-                "Expected Semicolon."
-            ),
+            _ => err!(ErrorKind::UnterminatedStmt, token.loc, "Expected Semicolon"),
         }
     }
 
@@ -104,38 +102,61 @@ impl Parser {
     fn parse_use(&mut self) -> Result<Located<Stmt>> {
         let loc = self.current_loc()?;
 
-        if !self.current_is(TokenKind::Use) {
+        if !self.current_is(TokenKind::Use) && !self.current_is(TokenKind::Pub) {
             return self.parse_procedure();
         }
+
+        let public = self.current_is(TokenKind::Pub);
+        if public {
+            self.advance();
+            if !self.current_is(TokenKind::Use) {
+                return err!(
+                    ErrorKind::StrayVisibilityModifier,
+                    loc,
+                    "Pub modifier without use statement"
+                );
+            }
+        }
+
         self.advance();
 
-        let mut path = Vec::new();
+        let mut path = PathBuf::from(".");
         let first = self.current_or_eof()?;
-        if first.node.kind != TokenKind::Identifier {
-            return err!(
+        let mut name = first.node.get_identifier_name().ok_or_else(|| {
+            Error::with_help(
                 ErrorKind::ExpectedExpr,
                 first.loc,
-                "Expected identifier after use."
-            );
-        }
-        path.push(first);
+                "Expected identifier after use",
+            )
+        })?;
+        path.push(&name);
         self.advance();
 
         while self.current_is(TokenKind::Dot) {
             self.advance();
             let next = self.current_or_eof()?;
-            if next.node.kind != TokenKind::Identifier {
-                return err!(
+            name = next.node.get_identifier_name().ok_or_else(|| {
+                Error::with_help(
                     ErrorKind::ExpectedExpr,
                     next.loc,
-                    "Expected identifier after . in import path."
-                );
-            }
-            path.push(next);
+                    "Expected identifier after . in import path",
+                )
+            })?;
+            path.push(&name);
             self.advance();
         }
 
-        Ok(Stmt::Use { path }.at(loc))
+        path.set_extension("icy");
+
+        Ok(Stmt::Use {
+            path: Located {
+                node: Rc::from(path.as_path()),
+                loc: loc.clone(),
+            },
+            name,
+            public,
+        }
+        .at(loc))
     }
 
     fn parse_procedure(&mut self) -> Result<Located<Stmt>> {
@@ -151,7 +172,7 @@ impl Parser {
             return err!(
                 ErrorKind::MissingIdentifier,
                 loc,
-                "The proc keyword must be followed by the procedure name.",
+                "The proc keyword must be followed by the procedure name",
             );
         }
 
@@ -196,7 +217,7 @@ impl Parser {
             _ => err!(
                 ErrorKind::ExpectedExpr,
                 loc,
-                "This should be an identifier.",
+                "Expected identifier at the start of a function declaration",
             ),
         }
     }
@@ -254,7 +275,7 @@ impl Parser {
             return err!(
                 ErrorKind::MissingParameter,
                 loc,
-                "Expected at least one parameter in a function definition."
+                "Expected at least one parameter in a function definition"
             );
         };
 
@@ -299,6 +320,32 @@ impl Parser {
         }
 
         Ok(curried_lambda)
+    }
+
+    fn parse_member(&mut self, mut expr: Located<Expr>) -> Result<Located<Expr>> {
+        while self.current_is(TokenKind::Dot) {
+            self.advance();
+            let field = self.current_or_eof()?;
+            let loc = field.loc.clone();
+            let field = field.node.get_identifier_name().ok_or_else(|| {
+                Error::with_help(
+                    ErrorKind::ExpectedExpr,
+                    field.loc,
+                    format!(
+                        "Expected an identifier after '.' in member access but found {}",
+                        field.node.kind
+                    ),
+                )
+            })?;
+
+            self.advance();
+            expr = Expr::Member {
+                receiver: Box::new(expr),
+                field: field.at(loc.clone()),
+            }
+            .at(loc)
+        }
+        Ok(expr)
     }
 
     fn parse_expr(&mut self, precedence: Precedence) -> Result<Located<Expr>> {
@@ -363,7 +410,9 @@ impl Parser {
                     self.parse_lambda()
                 } else {
                     self.advance();
-                    Ok(Expr::Identifier { token }.at(loc))
+                    let mut expr = Expr::Identifier { token }.at(loc);
+                    expr = self.parse_member(expr)?;
+                    Ok(expr)
                 }
             }
 
@@ -390,7 +439,7 @@ impl Parser {
             _ => err!(
                 ErrorKind::ExpectedExpr,
                 loc,
-                format!("Unexpected token in expression.")
+                format!("Unexpected token in expression")
             ),
         }
     }

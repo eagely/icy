@@ -1,6 +1,6 @@
 pub mod expr;
-pub mod located;
 pub mod loc;
+pub mod located;
 pub mod stmt;
 pub mod token;
 pub mod token_kind;
@@ -11,9 +11,9 @@ pub mod typed_stmt;
 pub mod value;
 
 pub use expr::Expr;
+pub use loc::Loc;
 pub use located::Located;
 pub use located::LocatedExt;
-pub use loc::Loc;
 pub use stmt::Stmt;
 pub use token::Token;
 pub use token_kind::TokenKind;

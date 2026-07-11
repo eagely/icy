@@ -1,4 +1,4 @@
-use super::{Located, Token, located::LocatedExt};
+use super::{Located, Token};
 use crate::model::Ty;
 
 #[derive(Clone, Debug)]
@@ -36,10 +36,8 @@ pub enum TypedExprKind {
     Literal {
         token: Located<Token>,
     },
-}
-
-impl LocatedExt<Self> for TypedExpr {
-    fn at(self, loc: std::rc::Rc<super::Loc>) -> Located<Self> {
-        Located { node: self, loc }
-    }
+    Member {
+        receiver: Box<Located<TypedExpr>>,
+        field: Located<String>,
+    },
 }

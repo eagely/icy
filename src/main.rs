@@ -1,56 +1,44 @@
-#![macro_use]
 mod checker;
 mod diagnostics;
 mod interpreter;
 mod lexer;
 mod model;
+mod modules;
 mod parser;
 
+use crate::{model::Loc, modules::Modules};
 use diagnostics::Result;
-use interpreter::Interpreter;
-use lexer::Lexer;
-use parser::Parser;
 use std::{
     env::args,
-    fs::{self, read_dir},
+    fs::read_dir,
+    path::{Path, PathBuf},
     process::ExitCode,
+    rc::Rc,
 };
 
 fn main() -> ExitCode {
     let args: Vec<String> = args().collect();
 
     if args.len() > 1 {
-        let path = PathBuf::from(&args[1]);
+        let path: Rc<Path> = Rc::from(PathBuf::from(&args[1]).as_path());
         if path.is_file() {
-            return run_file(&path);
+            return run_file(path);
         }
-        eprintln!("Error: '{}' is not a file.", path.display());
+        eprintln!("Error: {path:?} is not a file.");
         return ExitCode::FAILURE;
     }
 
     test()
 }
 
-fn run_file(path: &PathBuf) -> ExitCode {
-    match fs::read_to_string(path) {
-        Ok(content) => match run(&content, path.clone()) {
-            Ok(()) => {
-                println!(
-                    "\x1b[32mSUCCESS\x1b[0m {} completed successfully.",
-                    path.display()
-                );
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!(
-                    "\x1b[31mFAILED\x1b[0m {} failed with error: {e}",
-                    path.display()
-                );
-                ExitCode::FAILURE
-            }
-        },
+fn run_file(path: Rc<Path>) -> ExitCode {
+    match run(path.clone()) {
+        Ok(()) => {
+            println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully.",);
+            ExitCode::SUCCESS
+        }
         Err(e) => {
-            eprintln!("Failed to load file {}: {e}", path.display());
+            eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}",);
             ExitCode::FAILURE
         }
     }
@@ -68,32 +56,19 @@ fn test() -> ExitCode {
     let mut failed_tests = Vec::new();
 
     for test in tests {
-        let path = match test {
-            Ok(entry) => entry.path(),
+        let path: Rc<Path> = match test {
+            Ok(entry) => Rc::from(entry.path().as_path()),
             Err(e) => {
                 eprintln!("Error while instantiating test: {e}");
                 return ExitCode::FAILURE;
             }
         };
-        if path.is_file() {
-            match fs::read_to_string(&path) {
-                Ok(content) => match run(&content, path.clone()) {
-                    Ok(()) => println!(
-                        "\x1b[32mSUCCESS\x1b[0m {} completed successfully.",
-                        path.display()
-                    ),
-                    Err(e) => {
-                        eprintln!(
-                            "\x1b[31mFAILED\x1b[0m {} failed with error: {e}",
-                            path.display()
-                        );
-                        failed_tests.push(path.display().to_string());
-                    }
-                },
-                Err(e) => {
-                    eprintln!("Failed to load test {}: {e}", path.display());
-                    return ExitCode::FAILURE;
-                }
+
+        match run(path.clone()) {
+            Ok(()) => println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully.",),
+            Err(e) => {
+                eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}",);
+                failed_tests.push(path);
             }
         }
     }
@@ -101,40 +76,16 @@ fn test() -> ExitCode {
     if !failed_tests.is_empty() {
         eprintln!("The following tests failed:");
         for test in failed_tests {
-            eprintln!("- {test}");
+            eprintln!("- {test:?}");
         }
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-use std::path::PathBuf;
-
-use crate::{
-    checker::{Checker, InferCtx, TyEnv},
-    interpreter::env::EnvBuilder,
-};
-
-fn run(source: &str, file_path: PathBuf) -> Result<()> {
-    let mut lexer = Lexer::new();
-    let tokens = lexer.lex(source)?;
-
-    let mut parser = Parser::new();
-    let ast = parser.parse(tokens)?;
-
-    let mut ctx = InferCtx::new();
-    let mut checker = Checker::with_file(TyEnv::root(&mut ctx), ctx, file_path.clone());
-    let outcome = checker.check(ast);
-    for w in &outcome.warnings {
-        println!("{w}");
-    }
-
-    let ast = outcome.stmts?;
-
-    let environment = EnvBuilder::default().build();
-    environment.borrow_mut().add_builtins();
-    let mut interpreter = Interpreter::with_file(environment, file_path);
-    interpreter.interpret(ast)?;
+fn run(path: Rc<Path>) -> Result<()> {
+    let mut modules = Modules::new();
+    modules.load(path, Rc::new(Loc { row: 0, col: 0 }))?;
 
     Ok(())
 }

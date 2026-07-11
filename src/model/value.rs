@@ -1,13 +1,20 @@
 use super::Located;
-use crate::diagnostics::{ErrorKind, Result};
-use crate::err;
-use crate::interpreter::builtins::{BuiltinAction, BuiltinFunction};
-use crate::interpreter::env::Env;
-use crate::model::TypedExpr;
-use crate::model::{Token, TokenValue};
-use std::cell::RefCell;
-use std::fmt::{Debug, Display, Formatter};
-use std::rc::Rc;
+use crate::{
+    diagnostics::{ErrorKind, Result},
+    err,
+    interpreter::{
+        builtins::{BuiltinAction, BuiltinFunction},
+        env::Env,
+    },
+    model::{Token, TokenValue, TypedExpr},
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt::{Debug, Display, Formatter},
+    path::Path,
+    rc::Rc,
+};
 
 #[derive(Clone)]
 pub enum Value {
@@ -30,6 +37,10 @@ pub enum Value {
     Thunk {
         expr: Located<TypedExpr>,
         env: Rc<RefCell<Env>>,
+    },
+    Module {
+        path: Rc<Path>,
+        exports: Rc<HashMap<String, Value>>,
     },
 }
 
@@ -70,6 +81,7 @@ impl Debug for Value {
             Self::Thunk { expr, .. } => {
                 write!(f, "Thunk {{ expression: {expr:?}, ... }}")
             }
+            Self::Module { path, exports } => write!(f, "Module<{path:?}> : {exports:?}"),
         }
     }
 }
@@ -84,15 +96,13 @@ impl Display for Value {
             Self::String(s) => write!(f, "{s}"),
             Self::Function {
                 parameter, body, ..
-            } => write!(
-                f,
-                "Function {{ parameter: {parameter}, body: {body:?}, ... }}"
-            ),
+            } => write!(f, "Function<parameter: {parameter}, body: {body:?}, ...>"),
             Self::BuiltinFunction { function } => write!(f, "BuiltinFunction({})", function.name()),
             Self::BuiltinAction { effect } => write!(f, "BuiltinAction({})", effect.name()),
             Self::Thunk { expr, .. } => {
-                write!(f, "Thunk {{ expression: {expr:?}, ... }}")
+                write!(f, "Thunk<expression: {expr:?}, ...>")
             }
+            Self::Module { path, exports } => write!(f, "Module<{path:?}> : {exports:?}"),
         }
     }
 }

@@ -2,7 +2,7 @@ use crate::{checker::Constraint, model::Located};
 
 use super::Ty;
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scheme {
     pub vars: Vec<usize>,
     pub constraints: Vec<Located<Constraint>>,

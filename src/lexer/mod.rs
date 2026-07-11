@@ -178,6 +178,7 @@ impl Lexer {
             "true" => Token::new(TokenKind::True, TokenValue::Boolean(true)),
             "false" => Token::new(TokenKind::False, TokenValue::Boolean(false)),
             "null" => Token::new(TokenKind::Null, TokenValue::None),
+            "pub" => Token::new(TokenKind::Pub, TokenValue::None),
             "use" => Token::new(TokenKind::Use, TokenValue::None),
             _ => Token::new(TokenKind::Identifier, TokenValue::Identifier(identifier)),
         }

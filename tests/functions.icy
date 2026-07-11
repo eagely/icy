@@ -6,11 +6,11 @@ churchTrue 2 1;
 churchFalse f s = s;
 churchFalse 1 2;
 
-add 4 (-2);
-add 1 1;
-add 3 1 / 2;
-(add 1) 1;
-add ((add 1) 2) (-1);
+prelude.add 4 (-2);
+prelude.add 1 1;
+prelude.add 3 1 / 2;
+(prelude.add 1) 1;
+prelude.add ((prelude.add 1) 2) (-1);
 
 addTwice f s = f + s + s;
 addTwice 6 (-2);

@@ -1,4 +1,4 @@
-use super::{Located, Token, located::LocatedExt};
+use super::{Located, Token};
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -29,10 +29,8 @@ pub enum Expr {
     Literal {
         token: Located<Token>,
     },
-}
-
-impl LocatedExt<Self> for Expr {
-    fn at(self, loc: std::rc::Rc<super::Loc>) -> Located<Self> {
-        Located { node: self, loc }
-    }
+    Member {
+        receiver: Box<Located<Self>>,
+        field: Located<String>,
+    },
 }

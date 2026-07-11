@@ -2,4 +2,4 @@ use prelude;
 
 foo = 7;
 bar = -5;
-add foo bar;
+prelude.add foo bar;
