@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     if args.len() > 1 {
         let path: Rc<Path> = Rc::from(PathBuf::from(&args[1]).as_path());
         if path.is_file() {
-            return run_file(path);
+            return run_file(&path);
         }
         eprintln!("Error: {path:?} is not a file.");
         return ExitCode::FAILURE;
@@ -31,14 +31,14 @@ fn main() -> ExitCode {
     test()
 }
 
-fn run_file(path: Rc<Path>) -> ExitCode {
+fn run_file(path: &Rc<Path>) -> ExitCode {
     match run(path.clone()) {
         Ok(()) => {
-            println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully.",);
+            println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully.");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}",);
+            eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}");
             ExitCode::FAILURE
         }
     }
@@ -65,9 +65,9 @@ fn test() -> ExitCode {
         };
 
         match run(path.clone()) {
-            Ok(()) => println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully.",),
+            Ok(()) => println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully."),
             Err(e) => {
-                eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}",);
+                eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}");
                 failed_tests.push(path);
             }
         }

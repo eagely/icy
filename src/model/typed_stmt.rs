@@ -1,31 +1,27 @@
-use super::{Located, Token, TypedExpr};
+use super::{Located, TypedExpr};
+use crate::model::typed_clause::TypedClause;
 use std::{path::Path, rc::Rc};
 
 #[derive(Debug)]
 pub enum TypedStmt {
-    FunctionDeclaration {
-        name: Located<Token>,
-        types: Vec<Located<Token>>,
-    },
     FunctionDefinition {
-        name: Located<Token>,
-        parameter: Located<Token>,
-        body: Located<TypedExpr>,
+        name: Located<String>,
+        clauses: Vec<TypedClause>,
     },
     Expr {
         expr: Located<TypedExpr>,
     },
     Procedure {
-        name: Located<Token>,
+        name: Located<String>,
         stmts: Vec<Located<Self>>,
     },
     Use {
         path: Located<Rc<Path>>,
-        name: String,
+        name: Located<String>,
         public: bool,
     },
     VariableDefinition {
-        name: Located<Token>,
+        name: Located<String>,
         body: Located<TypedExpr>,
     },
 }

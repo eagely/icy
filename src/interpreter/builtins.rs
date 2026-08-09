@@ -1,15 +1,15 @@
-use crate::diagnostics::ErrorKind::IoError;
-use crate::diagnostics::{Error, Result};
-use crate::model::{Loc, Value};
-use std::io::stdin;
-use std::rc::Rc;
+use crate::{
+    diagnostics::{Error, ErrorKind::IoError, Result},
+    model::{Lit, Loc, Value},
+};
+use std::{io::stdin, rc::Rc};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum BuiltinFunction {
     PrintLn,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum BuiltinAction {
     ReadLn,
 }
@@ -43,7 +43,7 @@ impl BuiltinAction {
                 if line.ends_with('\n') {
                     line.pop();
                 }
-                Ok(Value::String(line))
+                Ok(Value::Literal(Lit::Str(line)))
             }
         }
     }

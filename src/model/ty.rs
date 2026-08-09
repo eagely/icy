@@ -1,3 +1,4 @@
+use crate::checker::Scheme;
 use std::{
     collections::HashMap,
     fmt::{Display, Formatter},
@@ -5,14 +6,12 @@ use std::{
     rc::Rc,
 };
 
-use crate::checker::Scheme;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ty {
-    Int,
     Bool,
-    Str,
     Float,
+    Int,
+    Str,
     Unit,
     Arrow {
         param: Box<Self>,
@@ -21,9 +20,15 @@ pub enum Ty {
     Action {
         ret: Box<Self>,
     },
+    List {
+        elements: Box<Self>,
+    },
     Module {
         path: Rc<Path>,
         exports: Rc<HashMap<String, Scheme>>,
+    },
+    Named {
+        name: String,
     },
     Var(usize),
 }
@@ -41,7 +46,9 @@ impl Display for Ty {
                 _ => write!(f, "{param} -> {ret}"),
             },
             Self::Action { ret } => write!(f, "Action<{ret}>"),
+            Self::List { elements } => write!(f, "List<{elements}>"),
             Self::Module { path, exports } => write!(f, "Module<{path:?}> : {exports:?}"),
+            Self::Named { name } => write!(f, "{name}"),
             Self::Var(id) => write!(f, "'t{id}"),
         }
     }

@@ -6,10 +6,11 @@ pub use env::Env;
 use crate::{
     diagnostics::{Error, ErrorKind, Result, Warning},
     err,
-    interpreter::env::EnvBuilder,
     model::{
-        Located, Token, TokenKind, TokenValue, TypedExpr, TypedExprKind, Value,
+        Lit, Located, Pat, Token, TokenKind, TokenValue, TypedClause, TypedExpr, TypedExprKind,
+        Value::{self},
         typed_stmt::TypedStmt,
+        value::ThunkState,
     },
 };
 use std::{
@@ -22,7 +23,7 @@ use std::{
 };
 
 pub struct Interpreter {
-    environment: Rc<RefCell<Env>>,
+    env: Rc<RefCell<Env>>,
     deps: HashMap<Rc<Path>, Rc<HashMap<String, Value>>>,
     warnings: Vec<Warning>,
     private_names: HashSet<String>,
@@ -34,12 +35,9 @@ pub struct InterpreterResult {
 }
 
 impl Interpreter {
-    pub fn new(
-        environment: Rc<RefCell<Env>>,
-        deps: HashMap<Rc<Path>, Rc<HashMap<String, Value>>>,
-    ) -> Self {
+    pub fn new(env: Rc<RefCell<Env>>, deps: HashMap<Rc<Path>, Rc<HashMap<String, Value>>>) -> Self {
         Self {
-            environment,
+            env,
             deps,
             warnings: Vec::new(),
             private_names: HashSet::new(),
@@ -50,9 +48,9 @@ impl Interpreter {
         for stmt in stmts {
             self.execute(stmt)?;
         }
-        let identifiers = take(&mut self.environment.borrow_mut().identifiers);
+        let idents = take(&mut self.env.borrow_mut().idents);
         Ok(InterpreterResult {
-            exports: identifiers
+            exports: idents
                 .into_iter()
                 .filter(|(name, _)| !self.private_names.contains(name))
                 .collect(),
@@ -62,31 +60,14 @@ impl Interpreter {
 
     fn execute(&mut self, stmt: Located<TypedStmt>) -> Result<()> {
         match stmt.node {
-            TypedStmt::FunctionDeclaration { .. } => {
-                todo!()
-            }
-            TypedStmt::FunctionDefinition {
-                name,
-                parameter,
-                body,
-            } => {
-                let name: String = name.node.get_identifier_name().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::InvalidToken,
-                        stmt.loc.clone(),
-                        "Function name must be an identifier",
-                    )
-                })?;
-
-                let environment = EnvBuilder::default()
-                    .parent(self.environment.clone())
-                    .build();
-                self.environment.borrow_mut().set(
-                    name,
+            TypedStmt::FunctionDefinition { name, clauses } => {
+                let env = Env::child_of(self.env.clone());
+                self.env.borrow_mut().set(
+                    name.node,
                     Value::Function {
-                        parameter,
-                        body,
-                        env: environment,
+                        clauses: Rc::new(clauses),
+                        args: Vec::new(),
+                        env,
                     },
                 );
                 Ok(())
@@ -96,16 +77,14 @@ impl Interpreter {
                 Ok(())
             }
             TypedStmt::Procedure { name: _, stmts } => {
-                let old_environment = self.environment.clone();
-                let function_environment = EnvBuilder::default()
-                    .parent(self.environment.clone())
-                    .build();
+                let old_env = self.env.clone();
+                let function_env = Env::child_of(self.env.clone());
 
-                self.environment = function_environment;
+                self.env = function_env;
                 for stmt in stmts {
                     self.execute(stmt)?;
                 }
-                self.environment = old_environment;
+                self.env = old_env;
 
                 Ok(())
             }
@@ -117,8 +96,8 @@ impl Interpreter {
                         format!("Internal error: module {:?} not found in deps", path.node),
                     )
                 })?;
-                self.environment.borrow_mut().set(
-                    name.clone(),
+                self.env.borrow_mut().set(
+                    name.node.clone(),
                     Value::Module {
                         path: path.node,
                         exports,
@@ -126,23 +105,80 @@ impl Interpreter {
                 );
 
                 if !public {
-                    self.private_names.insert(name);
+                    self.private_names.insert(name.node);
                 }
 
                 Ok(())
             }
             TypedStmt::VariableDefinition { name, body } => {
-                let name: String = name.node.get_identifier_name().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::InvalidToken,
-                        stmt.loc.clone(),
-                        "Function name must be an identifier",
-                    )
-                })?;
-
                 let value = self.evaluate(body)?;
-                self.environment.borrow_mut().set(name, value);
+                self.env.borrow_mut().set(name.node, value);
                 Ok(())
+            }
+        }
+    }
+
+    fn match_row(
+        &mut self,
+        patterns: &[Located<Pat>],
+        args: &[Value],
+        bound: &mut HashMap<String, Value>,
+    ) -> Result<bool> {
+        for (pattern, arg) in patterns.iter().zip(args) {
+            if !self.match_pattern(&pattern.node, arg.clone(), bound)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn match_pattern(
+        &mut self,
+        pattern: &Pat,
+        value: Value,
+        bound: &mut HashMap<String, Value>,
+    ) -> Result<bool> {
+        match &pattern {
+            Pat::Any => Ok(true),
+            Pat::EmptyList => {
+                let forced = self.force(value)?;
+                Ok(matches!(forced, Value::List { elements } if elements.is_empty()))
+            }
+            Pat::Param { name } => {
+                bound.insert(name.clone(), value);
+                Ok(true)
+            }
+            Pat::Lit { value: lit } => {
+                let forced = self.force(value)?;
+                Ok(match (lit, &forced) {
+                    (Lit::Bool(a), Value::Literal(Lit::Bool(b))) => a == b,
+                    (Lit::Float(a), Value::Literal(Lit::Float(b))) => a == b,
+                    (Lit::Int(a), Value::Literal(Lit::Int(b))) => a == b,
+                    (Lit::Str(a), Value::Literal(Lit::Str(b))) => a == b,
+                    _ => false,
+                })
+            }
+            Pat::Cons { x, xs } => {
+                let forced = self.force(value)?;
+                match forced {
+                    Value::List { mut elements } if !elements.is_empty() => {
+                        let head = elements.remove(0);
+                        let tail = Value::List { elements };
+                        Ok(self.match_pattern(&x.node, head, bound)?
+                            && self.match_pattern(&xs.node, tail, bound)?)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            Pat::Group { patterns } => {
+                for alt in patterns {
+                    let mut alt_bound = HashMap::new();
+                    if self.match_pattern(&alt.node, value.clone(), &mut alt_bound)? {
+                        bound.extend(alt_bound);
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
             }
         }
     }
@@ -159,16 +195,14 @@ impl Interpreter {
                 function,
                 arg: argument,
             } => self.evaluate_call(*function, *argument),
-            TypedExprKind::Identifier { token } => self.evaluate_identifier(&token),
+            TypedExprKind::Ident { token } => self.evaluate_ident(token),
             TypedExprKind::If {
                 branches,
                 otherwise,
             } => self.evaluate_if(branches, *otherwise),
-            TypedExprKind::Lambda {
-                param: parameter,
-                body,
-            } => self.evaluate_lambda(parameter, *body),
+            TypedExprKind::Lambda { pattern, body } => self.evaluate_lambda(pattern, *body),
             TypedExprKind::Literal { token } => (&token).try_into(),
+            TypedExprKind::List { elements } => self.evaluate_list(elements),
             TypedExprKind::Member { receiver, field } => self.evaluate_member(*receiver, field),
         }
     }
@@ -182,7 +216,7 @@ impl Interpreter {
             TokenKind::Bang => {
                 let value = self.evaluate(expr)?;
                 match self.force(value)? {
-                    Value::Boolean(b) => Ok(Value::Boolean(!b)),
+                    Value::Literal(Lit::Bool(b)) => Ok(Value::Literal(Lit::Bool(!b))),
                     _ => err!(
                         ErrorKind::InvalidArguments,
                         operator.loc,
@@ -193,7 +227,7 @@ impl Interpreter {
             TokenKind::Minus => {
                 let value = self.evaluate(expr)?;
                 match self.force(value)? {
-                    Value::Integer(i) => Ok(Value::Integer(-i)),
+                    Value::Literal(Lit::Int(i)) => Ok(Value::Literal(Lit::Int(-i))),
                     _ => err!(
                         ErrorKind::InvalidArguments,
                         operator.loc,
@@ -221,26 +255,31 @@ impl Interpreter {
         let right_forced = self.force(right_value)?;
 
         match (operator.node.kind, left_forced, right_forced) {
-            (TokenKind::Plus, Value::Integer(l), Value::Integer(r)) => l
+            (TokenKind::Plus, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => l
                 .checked_add(r)
-                .map(Value::Integer)
+                .map(Lit::Int)
+                .map(Value::Literal)
                 .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
-            (TokenKind::Plus, Value::String(l), Value::String(r)) => Ok(Value::String(l + &r)),
+            (TokenKind::Plus, Value::Literal(Lit::Str(l)), Value::Literal(Lit::Str(r))) => {
+                Ok(Value::Literal(Lit::Str(l + &r)))
+            }
 
-            (TokenKind::Minus, Value::Integer(l), Value::Integer(r)) => l
+            (TokenKind::Minus, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => l
                 .checked_sub(r)
-                .map(Value::Integer)
+                .map(Lit::Int)
+                .map(Value::Literal)
                 .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
 
-            (TokenKind::Star, Value::Integer(l), Value::Integer(r)) => l
+            (TokenKind::Star, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => l
                 .checked_mul(r)
-                .map(Value::Integer)
+                .map(Lit::Int)
+                .map(Value::Literal)
                 .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
 
-            (TokenKind::StarStar, Value::Integer(l), Value::Integer(r)) => {
+            (TokenKind::StarStar, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
                 let exp = match u32::try_from(r) {
                     Ok(exp) => exp,
-                    Err(_) if (0..=1).contains(&l) => return Ok(Value::Integer(l)),
+                    Err(_) if (0..=1).contains(&l) => return Ok(Value::Literal(Lit::Int(l))),
                     Err(_) => {
                         return if r > 0 {
                             err!(ErrorKind::Overflow, operator.loc, "Exponent too large")
@@ -254,79 +293,96 @@ impl Interpreter {
                     }
                 };
                 l.checked_pow(exp)
-                    .map(Value::Integer)
+                    .map(Lit::Int)
+                    .map(Value::Literal)
                     .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone()))
             }
 
-            (TokenKind::Slash, Value::Integer(l), Value::Integer(r)) => {
+            (TokenKind::Slash, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
                 if r == 0 {
                     err!(ErrorKind::DivisionByZero, operator.loc)
                 } else {
-                    Ok(Value::Integer(l / r))
+                    Ok(Value::Literal(Lit::Int(l / r)))
                 }
             }
 
-            (TokenKind::Percent, Value::Integer(l), Value::Integer(r)) => {
+            (TokenKind::Percent, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
                 if r == 0 {
                     err!(ErrorKind::DivisionByZero, operator.loc)
                 } else {
-                    Ok(Value::Integer(l % r))
+                    Ok(Value::Literal(Lit::Int(l % r)))
                 }
             }
 
-            (TokenKind::Ampersand, Value::Integer(l), Value::Integer(r)) => {
-                Ok(Value::Integer(l & r))
+            (TokenKind::Ampersand, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Int(l & r)))
             }
-            (TokenKind::Ampersand, Value::Boolean(l), Value::Boolean(r)) => {
-                Ok(Value::Boolean(l & r))
-            }
-
-            (TokenKind::Pipe, Value::Integer(l), Value::Integer(r)) => Ok(Value::Integer(l | r)),
-            (TokenKind::Pipe, Value::Boolean(l), Value::Boolean(r)) => Ok(Value::Boolean(l | r)),
-
-            (TokenKind::Caret, Value::Integer(l), Value::Integer(r)) => Ok(Value::Integer(l ^ r)),
-            (TokenKind::Caret, Value::Boolean(l), Value::Boolean(r)) => Ok(Value::Boolean(l ^ r)),
-
-            (TokenKind::BangEqual, Value::Integer(l), Value::Integer(r)) => {
-                Ok(Value::Boolean(l != r))
-            }
-            (TokenKind::BangEqual, Value::Boolean(l), Value::Boolean(r)) => {
-                Ok(Value::Boolean(l != r))
-            }
-            (TokenKind::BangEqual, Value::String(l), Value::String(r)) => {
-                Ok(Value::Boolean(l != r))
+            (TokenKind::Ampersand, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(l & r)))
             }
 
-            (TokenKind::EqualEqual, Value::Integer(l), Value::Integer(r)) => {
-                Ok(Value::Boolean(l == r))
+            (TokenKind::Pipe, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Int(l | r)))
             }
-            (TokenKind::EqualEqual, Value::Boolean(l), Value::Boolean(r)) => {
-                Ok(Value::Boolean(l == r))
-            }
-            (TokenKind::EqualEqual, Value::String(l), Value::String(r)) => {
-                Ok(Value::Boolean(l == r))
+            (TokenKind::Pipe, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(l | r)))
             }
 
-            (TokenKind::Greater, Value::Integer(l), Value::Integer(r)) => Ok(Value::Boolean(l > r)),
-            (TokenKind::Greater, Value::Boolean(l), Value::Boolean(r)) => {
-                Ok(Value::Boolean(l && !r))
+            (TokenKind::Caret, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Int(l ^ r)))
+            }
+            (TokenKind::Caret, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(l ^ r)))
             }
 
-            (TokenKind::GreaterEqual, Value::Integer(l), Value::Integer(r)) => {
-                Ok(Value::Boolean(l >= r))
+            (TokenKind::BangEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Bool(l != r)))
             }
-            (TokenKind::GreaterEqual, Value::Boolean(l), Value::Boolean(r)) => {
-                Ok(Value::Boolean(l >= r))
+            (TokenKind::BangEqual, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(l != r)))
+            }
+            (TokenKind::BangEqual, Value::Literal(Lit::Str(l)), Value::Literal(Lit::Str(r))) => {
+                Ok(Value::Literal(Lit::Bool(l != r)))
             }
 
-            (TokenKind::Less, Value::Integer(l), Value::Integer(r)) => Ok(Value::Boolean(l < r)),
-            (TokenKind::Less, Value::Boolean(l), Value::Boolean(r)) => Ok(Value::Boolean(!l & r)),
-
-            (TokenKind::LessEqual, Value::Integer(l), Value::Integer(r)) => {
-                Ok(Value::Boolean(l <= r))
+            (TokenKind::EqualEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Bool(l == r)))
             }
-            (TokenKind::LessEqual, Value::Boolean(l), Value::Boolean(r)) => {
-                Ok(Value::Boolean(l <= r))
+            (TokenKind::EqualEqual, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(l == r)))
+            }
+            (TokenKind::EqualEqual, Value::Literal(Lit::Str(l)), Value::Literal(Lit::Str(r))) => {
+                Ok(Value::Literal(Lit::Bool(l == r)))
+            }
+
+            (TokenKind::Greater, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Bool(l > r)))
+            }
+            (TokenKind::Greater, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(l && !r)))
+            }
+
+            (TokenKind::GreaterEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Bool(l >= r)))
+            }
+            (
+                TokenKind::GreaterEqual,
+                Value::Literal(Lit::Bool(l)),
+                Value::Literal(Lit::Bool(r)),
+            ) => Ok(Value::Literal(Lit::Bool(l >= r))),
+
+            (TokenKind::Less, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Bool(l < r)))
+            }
+            (TokenKind::Less, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(!l & r)))
+            }
+
+            (TokenKind::LessEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+                Ok(Value::Literal(Lit::Bool(l <= r)))
+            }
+            (TokenKind::LessEqual, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
+                Ok(Value::Literal(Lit::Bool(l <= r)))
             }
 
             (op, left, right) => err!(
@@ -347,28 +403,43 @@ impl Interpreter {
 
         match self.force(function_value)? {
             Value::Function {
-                parameter,
-                body,
-                env: environment,
+                clauses,
+                mut args,
+                env,
             } => {
-                let old_environment = self.environment.clone();
-                let function_environment = EnvBuilder::default().parent(environment).build();
-
-                let parameter_name = parameter
-                    .node
-                    .get_identifier_name()
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidToken, parameter.loc))?;
-                let thunk = Value::Thunk {
-                    expr: argument,
-                    env: self.environment.clone(),
+                let arg_thunk = Value::Thunk {
+                    state: Rc::new(RefCell::new(ThunkState::Unevaluated {
+                        expr: argument,
+                        env: self.env.clone(),
+                    })),
                 };
-                function_environment.borrow_mut().set(parameter_name, thunk);
+                args.push(arg_thunk);
 
-                self.environment = function_environment;
-                let res = self.evaluate(body)?;
-                self.environment = old_environment;
+                let arity = clauses[0].patterns.len();
+                if args.len() < arity {
+                    return Ok(Value::Function { clauses, args, env });
+                }
+                let old_env = self.env.clone();
+                for clause in clauses.iter() {
+                    let mut bound = HashMap::new();
+                    if self.match_row(&clause.patterns, &args, &mut bound)? {
+                        let call_env = Env::child_of(env.clone());
+                        for (name, value) in bound {
+                            call_env.borrow_mut().set(name, value);
+                        }
+                        self.env = call_env;
+                        let res = self.evaluate(clause.body.clone());
+                        self.env = old_env;
+                        return res;
+                    }
+                }
 
-                Ok(res)
+                self.env = old_env;
+                err!(
+                    ErrorKind::InvalidArguments,
+                    loc,
+                    "No clause matched the given argument",
+                )
             }
             Value::BuiltinFunction { function } => function.call(self.evaluate(argument)?, loc),
             _ => err!(
@@ -379,10 +450,10 @@ impl Interpreter {
         }
     }
 
-    fn evaluate_identifier(&mut self, token: &Located<Token>) -> Result<Value> {
+    fn evaluate_ident(&mut self, token: Located<Token>) -> Result<Value> {
         match &token.node.value {
-            TokenValue::Identifier(name) => {
-                let value = self.environment.borrow().get(name, &token.loc)?;
+            TokenValue::Ident(name) => {
+                let value = self.env.borrow().get(name, &token.loc)?;
 
                 if let Value::BuiltinAction { effect } = value {
                     return effect.call(token.loc.clone());
@@ -400,33 +471,36 @@ impl Interpreter {
     ) -> Result<Value> {
         for (condition, expr) in branches {
             let value = self.evaluate(condition)?;
-            if matches!(self.force(value)?, Value::Boolean(true)) {
+            if matches!(self.force(value)?, Value::Literal(Lit::Bool(true))) {
                 return self.evaluate(expr);
             }
         }
         self.evaluate(otherwise)
     }
 
-    fn evaluate_lambda(
-        &self,
-        parameter: Located<Token>,
-        body: Located<TypedExpr>,
-    ) -> Result<Value> {
-        if TokenKind::Identifier == parameter.node.kind {
-            Ok(Value::Function {
-                parameter,
+    fn evaluate_lambda(&self, pattern: Located<Pat>, body: Located<TypedExpr>) -> Result<Value> {
+        Ok(Value::Function {
+            clauses: Rc::new(vec![TypedClause {
+                patterns: vec![pattern],
                 body,
-                env: EnvBuilder::default()
-                    .parent(self.environment.clone())
-                    .build(),
-            })
-        } else {
-            err!(
-                ErrorKind::InvalidToken,
-                parameter.loc,
-                "Expected an identifier"
-            )
-        }
+            }]),
+            args: Vec::new(),
+            env: Env::child_of(self.env.clone()),
+        })
+    }
+
+    fn evaluate_list(&mut self, elements: Vec<Located<TypedExpr>>) -> Result<Value> {
+        Ok(Value::List {
+            elements: elements
+                .into_iter()
+                .map(|e| Value::Thunk {
+                    state: Rc::new(RefCell::new(ThunkState::Unevaluated {
+                        expr: e,
+                        env: self.env.clone(),
+                    })),
+                })
+                .collect::<Vec<_>>(),
+        })
     }
 
     fn evaluate_member(
@@ -455,15 +529,23 @@ impl Interpreter {
 
     fn force(&mut self, value: Value) -> Result<Value> {
         match value {
-            Value::Thunk {
-                expr,
-                env: environment,
-            } => {
-                let old_environment = self.environment.clone();
-                self.environment = environment;
+            Value::Thunk { state } => {
+                let (expr, env) = match &*state.borrow() {
+                    ThunkState::Evaluated { value } => return Ok(*value.clone()),
+                    ThunkState::Unevaluated { expr, env } => (expr.clone(), env.clone()),
+                };
+
+                let old_env = self.env.clone();
+                self.env = env;
                 let value = self.evaluate(expr)?;
-                self.environment = old_environment;
-                self.force(value)
+                self.env = old_env;
+                let value = self.force(value)?;
+
+                *state.borrow_mut() = ThunkState::Evaluated {
+                    value: Box::new(value.clone()),
+                };
+
+                Ok(value)
             }
             other => Ok(other),
         }

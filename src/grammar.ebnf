@@ -1,10 +1,10 @@
 expr = declaration ;
-use = ["pub"] "use" IDENTIFIER { "." IDENTIFIER };
-declaration = IDENTIFIER { "_" | IDENTIFIER } | lambda ;
-lambda = { IDENTIFIER } "$" expr | definition ;
-definition = IDENTIFIER { primary } "=" expr | if ;
+use = ["pub"] "use" IDENT { "." IDENT };
+declaration = IDENT { "_" | IDENT } | lambda ;
+lambda = { IDENT } "$" expr | definition ;
+definition = IDENT { primary } "=" expr | if ;
 if = "if" expr "then" expr { "elif" expr expr } "else" expr | binary ;
-binary = unary { ( IDENTIFIER | OPERATOR ) unary } ;
+binary = unary { ( IDENT | OPERATOR ) unary } ;
 unary = ( "!" | "-" ) unary | call;
-call = IDENTIFIER { primary } ;
-primary = "true" | "false" | "null" | "(" expr ")" | NUMBER | STRING | IDENTIFIER ;
+call = IDENT { primary } ;
+primary = "true" | "false" | "(" expr ")" | NUMBER | STRING | IDENT ;

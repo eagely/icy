@@ -9,7 +9,7 @@ use crate::{
     checker::{Checker, InferCtx, Scheme, TyEnv},
     diagnostics::{Error, ErrorKind, Result},
     err,
-    interpreter::{Interpreter, env::EnvBuilder},
+    interpreter::{Env, Interpreter},
     lexer::Lexer,
     model::{Loc, Stmt, Value},
     parser::Parser,
@@ -126,7 +126,7 @@ impl Modules {
         let ast = result.stmts?;
         let ty_exports = Rc::new(result.exports);
 
-        let env = EnvBuilder::root().build();
+        let env = Env::root();
         let mut interpreter = Interpreter::new(env.clone(), runtime_deps);
         let result = interpreter.interpret(ast)?;
         for w in &result.warnings {

@@ -1,11 +1,10 @@
+use crate::model::{Lit, Ty};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TokenValue {
-    Identifier(String),
-    Boolean(bool),
-    Float(f64),
-    Integer(i128),
-    String(String),
+    Ident(String),
+    Literal(Lit),
     Use(String),
-    Unknown(char),
+    Ty(Ty),
     None,
 }

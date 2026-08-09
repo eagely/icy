@@ -1,6 +1,8 @@
-use crate::diagnostics::{Error, ErrorKind, Result};
-use crate::err;
-use crate::model::{Loc, Located, LocatedExt, Token, TokenKind, TokenValue};
+use crate::{
+    diagnostics::{Error, ErrorKind, Result},
+    err,
+    model::{Lit, Loc, Located, LocatedExt, Token, TokenKind, TokenValue, Ty},
+};
 use std::rc::Rc;
 
 pub struct Lexer {
@@ -13,7 +15,7 @@ pub struct Lexer {
 impl Lexer {
     pub const fn new() -> Self {
         Self {
-            source: vec![],
+            source: Vec::new(),
             index: 0,
             row: 0,
             bol: 0,
@@ -22,7 +24,7 @@ impl Lexer {
 
     pub fn lex(&mut self, source: &str) -> Result<Vec<Located<Token>>> {
         self.source = source.chars().collect();
-        let mut tokens = vec![];
+        let mut tokens = Vec::new();
         while let Some(c) = self.current() {
             if c == '\n' {
                 self.row += 1;
@@ -39,6 +41,12 @@ impl Lexer {
                     }
                     self.advance();
                 }
+                continue;
+            }
+            if c == '(' && self.next(1) == Some(')') {
+                tokens.push(Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Unit)).at(self.loc()));
+                self.advance();
+                self.advance();
                 continue;
             }
             tokens.push(self.consume_token(c)?.at(self.loc()));
@@ -147,9 +155,13 @@ impl Lexer {
                     return if c.is_ascii_digit() {
                         self.consume_number()
                     } else if c.is_alphabetic() || c == '_' {
-                        Ok(self.consume_identifier())
+                        Ok(self.consume_ident())
                     } else {
-                        Ok(Token::new(TokenKind::Unknown, TokenValue::Unknown(c)))
+                        return err!(
+                            ErrorKind::UnknownToken,
+                            self.loc(),
+                            format!("Unknown token: {c}"),
+                        );
                     };
                 }
             },
@@ -157,7 +169,7 @@ impl Lexer {
         ))
     }
 
-    fn consume_identifier(&mut self) -> Token {
+    fn consume_ident(&mut self) -> Token {
         let start = self.index;
 
         while let Some(c) = self.next(1) {
@@ -167,20 +179,26 @@ impl Lexer {
             self.advance();
         }
 
-        let identifier: String = self.source[start..=self.index].iter().collect();
+        let ident: String = self.source[start..=self.index].iter().collect();
 
-        match identifier.as_str() {
+        match ident.as_str() {
             "proc" => Token::new(TokenKind::Proc, TokenValue::None),
             "if" => Token::new(TokenKind::If, TokenValue::None),
             "then" => Token::new(TokenKind::Then, TokenValue::None),
             "elif" => Token::new(TokenKind::Elif, TokenValue::None),
             "else" => Token::new(TokenKind::Else, TokenValue::None),
-            "true" => Token::new(TokenKind::True, TokenValue::Boolean(true)),
-            "false" => Token::new(TokenKind::False, TokenValue::Boolean(false)),
-            "null" => Token::new(TokenKind::Null, TokenValue::None),
+            "true" => Token::new(TokenKind::Literal, TokenValue::Literal(Lit::Bool(true))),
+            "false" => Token::new(
+                TokenKind::Literal,
+                TokenValue::Literal(Lit::Bool(false)),
+            ),
             "pub" => Token::new(TokenKind::Pub, TokenValue::None),
             "use" => Token::new(TokenKind::Use, TokenValue::None),
-            _ => Token::new(TokenKind::Identifier, TokenValue::Identifier(identifier)),
+            "Bool" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Bool)),
+            "Float" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Float)),
+            "Int" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Int)),
+            "String" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Str)),
+            _ => Token::new(TokenKind::Ident, TokenValue::Ident(ident)),
         }
     }
 
@@ -207,12 +225,12 @@ impl Lexer {
                     let number = self.source[start..=self.index].iter().collect::<String>();
 
                     return Ok(Token::new(
-                        TokenKind::Float,
-                        TokenValue::Float(
+                        TokenKind::Literal,
+                        TokenValue::Literal(Lit::Float(
                             number
                                 .parse()
                                 .map_err(|_| Error::new(ErrorKind::NotANumber, self.loc()))?,
-                        ),
+                        )),
                     ));
                 }
                 _ => (),
@@ -222,12 +240,12 @@ impl Lexer {
         let number = self.source[start..=self.index].iter().collect::<String>();
 
         Ok(Token::new(
-            TokenKind::Integer,
-            TokenValue::Integer(
+            TokenKind::Literal,
+            TokenValue::Literal(Lit::Int(
                 number
                     .parse()
                     .map_err(|_| Error::new(ErrorKind::NotANumber, self.loc()))?,
-            ),
+            )),
         ))
     }
 
@@ -237,8 +255,10 @@ impl Lexer {
             self.advance();
             if c == '"' {
                 return Ok(Token::new(
-                    TokenKind::String,
-                    TokenValue::String(self.source[start..self.index].iter().collect()),
+                    TokenKind::Literal,
+                    TokenValue::Literal(Lit::Str(
+                        self.source[start..self.index].iter().collect(),
+                    )),
                 ));
             }
         }

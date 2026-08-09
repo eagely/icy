@@ -1,8 +1,9 @@
-use super::Located;
-use super::TokenKind;
-use super::TokenValue;
-use crate::diagnostics::{Error, ErrorKind, Result};
-use crate::err;
+use super::{Located, TokenKind, TokenValue};
+use crate::{
+    diagnostics::{Error, ErrorKind, Result},
+    err,
+    model::{Lit, LocatedExt as _},
+};
 use std::fmt::{Debug, Display, Formatter};
 
 #[derive(Clone, Debug)]
@@ -31,24 +32,24 @@ impl TryFrom<&Located<Token>> for String {
     type Error = Error;
 
     fn try_from(value: &Located<Token>) -> Result<Self> {
-        if let TokenValue::String(string) = &value.node.value {
+        if let TokenValue::Literal(Lit::Str(string)) = &value.node.value {
             Ok(string.clone())
         } else {
             err!(
                 ErrorKind::InvalidToken,
                 value.loc.clone(),
-                "This token was expected to be a string",
+                format!("This token: '{:?}' was expected to be a string", value.node),
             )
         }
     }
 }
 
-impl Token {
-    pub fn get_identifier_name(&self) -> Option<String> {
-        if let TokenValue::Identifier(name) = &self.value {
-            Some(name.clone())
+impl Located<Token> {
+    pub fn expect_ident_name(&self, msg: impl Into<String>) -> Result<Located<String>> {
+        if let TokenValue::Ident(name) = &self.node.value {
+            Ok(name.clone().at(self.loc.clone()))
         } else {
-            None
+            err!(ErrorKind::MissingIdentifier, self.loc.clone(), msg)
         }
     }
 }

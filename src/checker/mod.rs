@@ -8,11 +8,17 @@ pub use infer_ctx::InferCtx;
 pub use scheme::Scheme;
 pub use ty_env::TyEnv;
 
+mod exhaustiveness;
+
 use crate::{
+    checker::exhaustiveness::Ctor,
     diagnostics::{Error, ErrorKind, Result, Warning, WarningKind},
     err,
     model::{
-        Expr, Loc, Located, LocatedExt, Stmt, TokenKind, Ty, TypedExpr, TypedExprKind,
+        Clause,
+        Expr::{self},
+        Lit, Loc, Located, LocatedExt, Pat, Stmt, TokenKind, TokenValue, Ty, TypedClause,
+        TypedExpr, TypedExprKind,
         typed_stmt::TypedStmt,
     },
 };
@@ -27,6 +33,7 @@ use std::{
 pub struct Checker {
     env: Rc<RefCell<TyEnv>>,
     ctx: InferCtx,
+    declarations: HashMap<String, Scheme>,
     deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
     warnings: Vec<Warning>,
     private_names: HashSet<String>,
@@ -47,6 +54,7 @@ impl Checker {
         Self {
             env,
             ctx,
+            declarations: HashMap::new(),
             deps,
             warnings: Vec::new(),
             private_names: HashSet::new(),
@@ -59,7 +67,10 @@ impl Checker {
                 let stmts = stmts
                     .into_iter()
                     .map(|s| self.infer_stmt(s))
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<Option<_>>>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 self.check_constraints()?;
                 Ok(stmts)
             })(),
@@ -86,6 +97,9 @@ impl Checker {
             Ty::Action { ret } => Ty::Action {
                 ret: Box::new(self.apply(ret)),
             },
+            Ty::List { elements } => Ty::List {
+                elements: Box::new(self.apply(elements)),
+            },
             other => other.clone(),
         }
     }
@@ -95,6 +109,7 @@ impl Checker {
             Ty::Var(v2) => &v == v2,
             Ty::Arrow { param, ret } => Self::occurs(v, param) || Self::occurs(v, ret),
             Ty::Action { ret } => Self::occurs(v, ret),
+            Ty::List { elements } => Self::occurs(v, elements),
             _ => false,
         }
     }
@@ -110,6 +125,9 @@ impl Checker {
             }
             Ty::Action { ret } => {
                 self.free_vars(&ret, out);
+            }
+            Ty::List { elements } => {
+                self.free_vars(&elements, out);
             }
             _ => {}
         }
@@ -155,6 +173,7 @@ impl Checker {
                 self.unify(&r1, &r2, loc)
             }
             (Ty::Action { ret: r1 }, Ty::Action { ret: r2 }) => self.unify(&r1, &r2, loc),
+            (Ty::List { elements: e1 }, Ty::List { elements: e2 }) => self.unify(&e1, &e2, loc),
             (t1, t2) => err!(
                 ErrorKind::TypeMismatch,
                 loc,
@@ -194,6 +213,29 @@ impl Checker {
             },
             Ty::Action { ret } => Ty::Action {
                 ret: Box::new(Self::substitute_vars(ret, mapping)),
+            },
+            Ty::List { elements } => Ty::List {
+                elements: Box::new(Self::substitute_vars(elements, mapping)),
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn resolve_ty(&mut self, ty: &Ty, vars: &mut HashMap<String, usize>) -> Ty {
+        match ty {
+            Ty::Named { name } => {
+                let v = *vars.entry(name.clone()).or_insert(self.ctx.fresh_id());
+                Ty::Var(v)
+            }
+            Ty::Arrow { param, ret } => Ty::Arrow {
+                param: Box::new(self.resolve_ty(param, vars)),
+                ret: Box::new(self.resolve_ty(ret, vars)),
+            },
+            Ty::Action { ret } => Ty::Action {
+                ret: Box::new(self.resolve_ty(ret, vars)),
+            },
+            Ty::List { elements } => Ty::List {
+                elements: Box::new(self.resolve_ty(elements, vars)),
             },
             other => other.clone(),
         }
@@ -240,17 +282,240 @@ impl Checker {
         Ok(())
     }
 
+    fn is_irrefutable(&self, pattern: &Pat) -> bool {
+        match pattern {
+            Pat::Any | Pat::Param { .. } => true,
+            Pat::Group { patterns } => patterns.iter().any(|p| self.is_irrefutable(&p.node)),
+            _ => false,
+        }
+    }
+
+    fn check_exhaustiveness(
+        &self,
+        definitions: &[TypedClause],
+        param_tys: &[Ty],
+        loc: Rc<Loc>,
+    ) -> Result<()> {
+        let rows: Vec<Vec<Pat>> = definitions
+            .iter()
+            .map(|c| c.patterns.iter().map(|p| p.node.clone()).collect())
+            .collect();
+
+        if let Some(witness) = self.find_unmatched_matrix(&rows, param_tys) {
+            return err!(
+                ErrorKind::NonExhaustiveMatch,
+                loc,
+                format!(
+                    "Non-exhaustive patterns: missing case for {}",
+                    witness.join(" ")
+                )
+            );
+        }
+        Ok(())
+    }
+
+    fn find_unmatched_matrix(&self, rows: &[Vec<Pat>], tys: &[Ty]) -> Option<Vec<String>> {
+        if tys.is_empty() {
+            return if rows.is_empty() {
+                Some(Vec::new())
+            } else {
+                None
+            };
+        }
+
+        if rows
+            .iter()
+            .any(|row| row.iter().all(|p| self.is_irrefutable(p)))
+        {
+            return None;
+        }
+
+        let rows = Self::expand_first_column(rows);
+        let first_ty = self.apply(&tys[0]);
+        let rest_tys = &tys[1..];
+
+        match Ctor::of(&first_ty) {
+            None => {
+                let default_rows: Vec<Vec<Pat>> = rows
+                    .iter()
+                    .filter(|row| self.is_irrefutable(&row[0]))
+                    .map(|row| row[1..].to_vec())
+                    .collect();
+
+                self.find_unmatched_matrix(&default_rows, rest_tys)
+                    .map(|mut witness| {
+                        witness.insert(0, "_".to_string());
+                        witness
+                    })
+            }
+            Some(ctors) => {
+                for ctor in ctors {
+                    let spec_rows: Vec<Vec<Pat>> = rows
+                        .iter()
+                        .filter_map(|row| {
+                            Self::specialize_row(&row[0], &ctor).map(|mut fields| {
+                                fields.extend(row[1..].iter().cloned());
+                                fields
+                            })
+                        })
+                        .collect();
+
+                    let sub_tys: Vec<Ty> = ctor
+                        .field_tys(&first_ty)
+                        .into_iter()
+                        .chain(rest_tys.iter().cloned())
+                        .collect();
+
+                    if let Some(mut witness) = self.find_unmatched_matrix(&spec_rows, &sub_tys) {
+                        let rest_witness = witness.split_off(ctor.arity());
+                        let mut result = vec![ctor.render(&witness)];
+                        result.extend(rest_witness);
+                        return Some(result);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn expand_first_column(rows: &[Vec<Pat>]) -> Vec<Vec<Pat>> {
+        let mut out = Vec::new();
+        for row in rows {
+            match &row[0] {
+                Pat::Group { patterns } => {
+                    for alt in patterns {
+                        let mut new_row = row.clone();
+                        new_row[0] = alt.node.clone();
+                        out.push(new_row);
+                    }
+                }
+                _ => out.push(row.clone()),
+            }
+        }
+        out
+    }
+
+    fn specialize_row(pattern: &Pat, ctor: &Ctor) -> Option<Vec<Pat>> {
+        match (pattern, ctor) {
+            (Pat::Any | Pat::Param { .. }, _) => Some(vec![Pat::Any; ctor.arity()]),
+            (
+                Pat::Lit {
+                    value: Lit::Bool(true),
+                },
+                Ctor::True,
+            ) => Some(Vec::new()),
+            (
+                Pat::Lit {
+                    value: Lit::Bool(false),
+                },
+                Ctor::False,
+            ) => Some(Vec::new()),
+            (Pat::EmptyList, Ctor::Empty) => Some(Vec::new()),
+            (Pat::Cons { x, xs }, Ctor::Cons) => Some(vec![x.node.clone(), xs.node.clone()]),
+            (Pat::Group { .. }, _) => {
+                unreachable!("Group patterns are expanded before specialization")
+            }
+            _ => None,
+        }
+    }
+
+    fn bind_pattern(
+        &mut self,
+        pattern: &Located<Pat>,
+        ty: Ty,
+        bound: &mut HashMap<String, Ty>,
+    ) -> Result<()> {
+        match &pattern.node {
+            Pat::Any => Ok(()),
+            Pat::EmptyList => {
+                let list_ty = Ty::List {
+                    elements: Box::new(self.ctx.fresh()),
+                };
+                self.unify(&ty, &list_ty, pattern.loc.clone())
+            }
+
+            Pat::Param { name } => {
+                if bound.contains_key(name) {
+                    return err!(
+                        ErrorKind::DuplicateBinding,
+                        pattern.loc.clone(),
+                        format!("'{name}' is bound more than once in this pattern")
+                    );
+                }
+                bound.insert(name.clone(), ty);
+                Ok(())
+            }
+
+            Pat::Lit { value } => {
+                let lit_ty = match value {
+                    Lit::Int(_) => Ty::Int,
+                    Lit::Float(_) => Ty::Float,
+                    Lit::Str(_) => Ty::Str,
+                    Lit::Bool(_) => Ty::Bool,
+                };
+                self.unify(&ty, &lit_ty, pattern.loc.clone())
+            }
+
+            Pat::Cons { x, xs } => {
+                let elem_ty = self.ctx.fresh();
+                let list_ty = Ty::List {
+                    elements: Box::new(elem_ty.clone()),
+                };
+                self.unify(&ty, &list_ty, pattern.loc.clone())?;
+                self.bind_pattern(x, elem_ty, bound)?;
+                self.bind_pattern(xs, list_ty, bound)
+            }
+
+            Pat::Group { patterns } => {
+                let mut first_keys: Option<HashSet<String>> = None;
+                let mut merged: HashMap<String, Ty> = HashMap::new();
+
+                for alt in patterns {
+                    let mut alt_bound = HashMap::new();
+                    self.bind_pattern(alt, ty.clone(), &mut alt_bound)?;
+
+                    let delta_keys: HashSet<String> = alt_bound.keys().cloned().collect();
+
+                    match &first_keys {
+                        None => first_keys = Some(delta_keys),
+                        Some(keys) if keys != &delta_keys => {
+                            return err!(
+                                ErrorKind::InconsistentBindings,
+                                pattern.loc.clone(),
+                                "All alternatives in an `|` pattern must bind the same variables"
+                            );
+                        }
+                        _ => {}
+                    }
+
+                    for (k, t) in alt_bound {
+                        match merged.get(&k) {
+                            Some(existing) => self.unify(existing, &t, pattern.loc.clone())?,
+                            None => {
+                                merged.insert(k, t);
+                            }
+                        }
+                    }
+                }
+
+                bound.extend(merged);
+                Ok(())
+            }
+        }
+    }
+
     fn infer_expr(&mut self, expr: Located<Expr>) -> Result<Located<TypedExpr>> {
         let loc = expr.loc.clone();
 
         let (kind, ty) = match expr.node {
             Expr::Literal { token } => {
-                let ty = match token.node.kind {
-                    TokenKind::Integer => Ty::Int,
-                    TokenKind::Float => Ty::Float,
-                    TokenKind::String => Ty::Str,
-                    TokenKind::True | TokenKind::False => Ty::Bool,
-                    TokenKind::Null => Ty::Unit,
+                let ty = match &token.node.value {
+                    TokenValue::Literal(literal) => match literal {
+                        Lit::Int(_) => Ty::Int,
+                        Lit::Float(_) => Ty::Float,
+                        Lit::Str(_) => Ty::Str,
+                        Lit::Bool(_) => Ty::Bool,
+                    },
                     _ => {
                         return err!(
                             ErrorKind::UnsupportedExpr,
@@ -262,16 +527,10 @@ impl Checker {
                 (TypedExprKind::Literal { token }, ty)
             }
 
-            Expr::Identifier { token } => {
-                let name = token.node.get_identifier_name().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::InvalidToken,
-                        token.loc.clone(),
-                        "Expected an identifier",
-                    )
-                })?;
+            Expr::Ident { token } => {
+                let name = token.expect_ident_name("Expected an identifier")?;
 
-                let scheme = &self.env.borrow().get(&name).ok_or_else(|| {
+                let scheme = &self.env.borrow().get(&name.node).ok_or_else(|| {
                     Error::with_help(
                         ErrorKind::InvalidIdentifier,
                         token.loc.clone(),
@@ -293,7 +552,7 @@ impl Checker {
                     }
                     other => other,
                 };
-                (TypedExprKind::Identifier { token }, ty)
+                (TypedExprKind::Ident { token }, ty)
             }
 
             Expr::Unary { op, expr } => {
@@ -451,19 +710,17 @@ impl Checker {
                 )
             }
 
-            Expr::Lambda { param, body } => {
-                let param_name = param.node.get_identifier_name().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::InvalidToken,
-                        param.loc.clone(),
-                        "Lambda parameter must be an identifier",
-                    )
-                })?;
+            Expr::Lambda { pattern, body } => {
+                let parent_env = self.env.clone();
+
                 let param_ty = self.ctx.fresh();
 
-                let parent_env = self.env.clone();
-                self.env = TyEnv::child(parent_env.clone());
-                self.env.borrow_mut().set_mono(param_name, param_ty.clone());
+                self.env = TyEnv::child_of(parent_env.clone());
+                let mut bound = HashMap::new();
+                self.bind_pattern(&pattern, param_ty.clone(), &mut bound)?;
+                for (name, ty) in bound {
+                    self.env.borrow_mut().set_mono(name, ty);
+                }
 
                 let body = Box::new(self.infer_expr(*body)?);
                 self.env = parent_env;
@@ -473,7 +730,44 @@ impl Checker {
                     ret: Box::new(body.node.ty.clone()),
                 };
 
-                (TypedExprKind::Lambda { param, body }, ty)
+                (TypedExprKind::Lambda { pattern, body }, ty)
+            }
+
+            Expr::List { elements } => {
+                if elements.is_empty() {
+                    (
+                        TypedExprKind::List {
+                            elements: Vec::new(),
+                        },
+                        Ty::List {
+                            elements: Box::new(self.ctx.fresh()),
+                        },
+                    )
+                } else {
+                    let mut elements = elements.into_iter();
+                    let first = self.infer_expr(
+                        elements
+                            .next()
+                            .expect("The list was confirmed to be non-empty in the above if"),
+                    )?;
+                    let first_ty = self.apply(&first.node.ty);
+
+                    (
+                        TypedExprKind::List {
+                            elements: std::iter::once(Ok(first))
+                                .chain(elements.map(|e| {
+                                    let e = self.infer_expr(e)?;
+                                    let e_ty = self.apply(&e.node.ty);
+                                    self.unify(&first_ty, &e_ty, loc.clone())?;
+                                    Ok(e)
+                                }))
+                                .collect::<Result<Vec<_>>>()?,
+                        },
+                        Ty::List {
+                            elements: Box::new(first_ty),
+                        },
+                    )
+                }
             }
 
             Expr::Member { receiver, field } => {
@@ -503,126 +797,181 @@ impl Checker {
         Ok(TypedExpr { kind, ty }.at(loc))
     }
 
-    fn infer_stmt(&mut self, stmt: Located<Stmt>) -> Result<Located<TypedStmt>> {
+    fn infer_stmt(&mut self, stmt: Located<Stmt>) -> Result<Option<Located<TypedStmt>>> {
         let loc = stmt.loc.clone();
 
-        Ok(match stmt.node {
-            Stmt::FunctionDeclaration { name, types } => {
-                TypedStmt::FunctionDeclaration { name, types }
-            }
+        Ok(Some(
+            match stmt.node {
+                Stmt::FunctionDeclaration { name, types } => {
+                    let mut types = types.into_iter().rev();
+                    let ret = types
+                        .next()
+                        .expect("there is guaranteed to be at least one type");
+                    let raw_ty = types.fold(ret, |acc, param| {
+                        Ty::Arrow {
+                            param: Box::new(param.node),
+                            ret: Box::new(acc.node),
+                        }
+                        .at(param.loc)
+                    });
 
-            Stmt::FunctionDefinition {
-                name,
-                parameter,
-                body,
-            } => {
-                let fn_name = name.node.get_identifier_name().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::InvalidToken,
-                        name.loc.clone(),
-                        "Function name must be an identifier",
-                    )
-                })?;
-                let param_name = parameter.node.get_identifier_name().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::InvalidToken,
-                        parameter.loc.clone(),
-                        "Function parameter must be an identifier",
-                    )
-                })?;
+                    let mut name_map = HashMap::new();
+                    let resolved_ty = self.resolve_ty(&raw_ty.node, &mut name_map);
 
-                let param_ty = self.ctx.fresh();
-                let ret_ty = self.ctx.fresh();
-                let self_ty = Ty::Arrow {
-                    param: Box::new(param_ty.clone()),
-                    ret: Box::new(ret_ty.clone()),
-                };
+                    let scheme = Scheme {
+                        vars: name_map.values().copied().collect(),
+                        constraints: Vec::new(),
+                        ty: resolved_ty,
+                    };
+                    self.declarations.insert(name.node, scheme);
 
-                let parent_env = self.env.clone();
-                self.env = TyEnv::child(parent_env.clone());
-                self.env
-                    .borrow_mut()
-                    .set_mono(fn_name.clone(), self_ty.clone());
-                self.env.borrow_mut().set_mono(param_name, param_ty);
-
-                let body = self.infer_expr(body)?;
-                self.unify(&body.node.ty, &ret_ty, body.loc.clone())?;
-                let final_ty = self.apply(&self_ty);
-
-                self.env = parent_env;
-
-                let scheme = self.generalize(&final_ty);
-                self.env.borrow_mut().set(fn_name, scheme);
-
-                TypedStmt::FunctionDefinition {
-                    name,
-                    parameter,
-                    body,
-                }
-            }
-
-            Stmt::Expr { expr } => TypedStmt::Expr {
-                expr: self.infer_expr(expr)?,
-            },
-
-            Stmt::Procedure { name, stmts } => {
-                let parent_env = self.env.clone();
-                self.env = TyEnv::child(parent_env.clone());
-                let was_pure = self.ctx.pure;
-                self.ctx.pure = false;
-
-                let mut typed_stmts = Vec::with_capacity(stmts.len());
-                for stmt in stmts {
-                    typed_stmts.push(self.infer_stmt(stmt)?);
+                    return Ok(None);
                 }
 
-                self.env = parent_env;
+                Stmt::FunctionDefinition { name, clauses } => {
+                    let arity = clauses.first().map_or(0, |c| c.patterns.len());
+                    let declared = self.declarations.get(&name.node).cloned();
+                    let (param_tys, ret_ty, self_ty) = match &declared {
+                        Some(scheme) => {
+                            let mut ty = self.instantiate(scheme);
+                            let mut param_tys = Vec::with_capacity(arity);
+                            for _ in 0..arity {
+                                match ty {
+                                    Ty::Arrow { param, ret } => {
+                                        param_tys.push(*param);
+                                        ty = *ret;
+                                    }
+                                    _ => return err!(
+                                        ErrorKind::TypeMismatch,
+                                        name.loc,
+                                        "Arity of function declaration does not match function definition"
+                                    )
+                                }
+                            }
+                            let ret_ty = ty;
+                            let self_ty =
+                                param_tys
+                                    .iter()
+                                    .rev()
+                                    .fold(ret_ty.clone(), |acc, p| Ty::Arrow {
+                                        param: Box::new(p.clone()),
+                                        ret: Box::new(acc),
+                                    });
+                            (param_tys, ret_ty, self_ty)
+                        }
+                        None => {
+                            let param_tys: Vec<Ty> = (0..arity).map(|_| self.ctx.fresh()).collect();
+                            let ret_ty = self.ctx.fresh();
+                            let self_ty =
+                                param_tys
+                                    .iter()
+                                    .rev()
+                                    .fold(ret_ty.clone(), |acc, p| Ty::Arrow {
+                                        param: Box::new(p.clone()),
+                                        ret: Box::new(acc),
+                                    });
+                            (param_tys, ret_ty, self_ty)
+                        }
+                    };
 
-                self.ctx.pure = was_pure;
-                TypedStmt::Procedure {
-                    name,
-                    stmts: typed_stmts,
+                    let parent_env = self.env.clone();
+                    self.env = TyEnv::child_of(parent_env.clone());
+                    self.env
+                        .borrow_mut()
+                        .set_mono(name.node.clone(), self_ty.clone());
+
+                    let mut typed_clauses = Vec::with_capacity(clauses.len());
+                    for clause in clauses {
+                        let Clause { patterns, body } = clause;
+
+                        let fn_env = self.env.clone();
+                        self.env = TyEnv::child_of(fn_env.clone());
+
+                        for (pat, param_ty) in patterns.iter().zip(&param_tys) {
+                            // <-- zip, not one shared ty
+                            let mut bound = HashMap::new();
+                            self.bind_pattern(pat, param_ty.clone(), &mut bound)?;
+                            for (name, ty) in bound {
+                                self.env.borrow_mut().set_mono(name, ty);
+                            }
+                        }
+
+                        let body = self.infer_expr(body)?;
+                        self.unify(&body.node.ty, &ret_ty, body.loc.clone())?;
+
+                        self.env = fn_env;
+                        typed_clauses.push(TypedClause { patterns, body });
+                    }
+
+                    self.check_exhaustiveness(&typed_clauses, &param_tys, loc.clone())?;
+                    let final_ty = self.apply(&self_ty);
+
+                    self.env = parent_env;
+
+                    let scheme = declared.unwrap_or_else(|| self.generalize(&final_ty));
+                    self.env.borrow_mut().set(name.node.clone(), scheme);
+
+                    TypedStmt::FunctionDefinition {
+                        name,
+                        clauses: typed_clauses,
+                    }
+                }
+
+                Stmt::Expr { expr } => TypedStmt::Expr {
+                    expr: self.infer_expr(expr)?,
+                },
+
+                Stmt::Procedure { name, stmts } => {
+                    let parent_env = self.env.clone();
+                    self.env = TyEnv::child_of(parent_env.clone());
+                    let was_pure = self.ctx.pure;
+                    self.ctx.pure = false;
+
+                    let mut typed_stmts = Vec::with_capacity(stmts.len());
+                    for stmt in stmts {
+                        typed_stmts.extend(self.infer_stmt(stmt)?);
+                    }
+
+                    self.env = parent_env;
+
+                    self.ctx.pure = was_pure;
+                    TypedStmt::Procedure {
+                        name,
+                        stmts: typed_stmts,
+                    }
+                }
+
+                Stmt::Use { path, name, public } => {
+                    let exports = self.deps.get(&path.node).cloned().ok_or_else(|| {
+                        Error::with_help(
+                            ErrorKind::ModuleNotFound,
+                            path.loc.clone(),
+                            format!("Internal error: module {:?} not found in deps", path.node),
+                        )
+                    })?;
+                    self.env.borrow_mut().set_mono(
+                        name.node.clone(),
+                        Ty::Module {
+                            path: path.node.clone(),
+                            exports,
+                        },
+                    );
+
+                    if !public {
+                        self.private_names.insert(name.node.clone());
+                    }
+
+                    TypedStmt::Use { path, name, public }
+                }
+
+                Stmt::VariableDefinition { name, body } => {
+                    let body = self.infer_expr(body)?;
+                    let scheme = self.generalize(&body.node.ty);
+                    self.env.borrow_mut().set(name.node.clone(), scheme);
+                    TypedStmt::VariableDefinition { name, body }
                 }
             }
-
-            Stmt::Use { path, name, public } => {
-                let exports = self.deps.get(&path.node).cloned().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::ModuleNotFound,
-                        path.loc.clone(),
-                        format!("Internal error: module {:?} not found in deps", path.node),
-                    )
-                })?;
-                self.env.borrow_mut().set_mono(
-                    name.clone(),
-                    Ty::Module {
-                        path: path.node.clone(),
-                        exports,
-                    },
-                );
-
-                if !public {
-                    self.private_names.insert(name.clone());
-                }
-
-                TypedStmt::Use { path, name, public }
-            }
-
-            Stmt::VariableDefinition { name, body } => {
-                let var_name = name.node.get_identifier_name().ok_or_else(|| {
-                    Error::with_help(
-                        ErrorKind::InvalidToken,
-                        name.loc.clone(),
-                        "Variable name must be an identifier",
-                    )
-                })?;
-
-                let body = self.infer_expr(body)?;
-                let scheme = self.generalize(&body.node.ty);
-                self.env.borrow_mut().set(var_name, scheme);
-                TypedStmt::VariableDefinition { name, body }
-            }
-        }
-        .at(loc))
+            .at(loc),
+        ))
     }
 }

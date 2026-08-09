@@ -1,5 +1,5 @@
 use super::{Located, Token};
-use crate::model::Ty;
+use crate::model::{Pat, Ty};
 
 #[derive(Clone, Debug)]
 pub struct TypedExpr {
@@ -22,7 +22,7 @@ pub enum TypedExprKind {
         function: Box<Located<TypedExpr>>,
         arg: Box<Located<TypedExpr>>,
     },
-    Identifier {
+    Ident {
         token: Located<Token>,
     },
     If {
@@ -30,11 +30,14 @@ pub enum TypedExprKind {
         otherwise: Box<Located<TypedExpr>>,
     },
     Lambda {
-        param: Located<Token>,
+        pattern: Located<Pat>,
         body: Box<Located<TypedExpr>>,
     },
     Literal {
         token: Located<Token>,
+    },
+    List {
+        elements: Vec<Located<TypedExpr>>,
     },
     Member {
         receiver: Box<Located<TypedExpr>>,

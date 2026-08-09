@@ -6,7 +6,7 @@ use crate::{
         builtins::{BuiltinAction, BuiltinFunction},
         env::Env,
     },
-    model::{Token, TokenValue, TypedExpr},
+    model::{Lit, Token, TokenValue, TypedClause, TypedExpr},
 };
 use std::{
     cell::RefCell,
@@ -16,16 +16,13 @@ use std::{
     rc::Rc,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Value {
-    Boolean(bool),
-    Float(f64),
-    Integer(i128),
+    Literal(Lit),
     None,
-    String(String),
     Function {
-        parameter: Located<Token>,
-        body: Located<TypedExpr>,
+        clauses: Rc<Vec<TypedClause>>,
+        args: Vec<Value>,
         env: Rc<RefCell<Env>>,
     },
     BuiltinFunction {
@@ -35,8 +32,10 @@ pub enum Value {
         effect: BuiltinAction,
     },
     Thunk {
-        expr: Located<TypedExpr>,
-        env: Rc<RefCell<Env>>,
+        state: Rc<RefCell<ThunkState>>,
+    },
+    List {
+        elements: Vec<Value>,
     },
     Module {
         path: Rc<Path>,
@@ -44,15 +43,23 @@ pub enum Value {
     },
 }
 
+#[derive(Clone, Debug)]
+pub enum ThunkState {
+    Evaluated {
+        value: Box<Value>,
+    },
+    Unevaluated {
+        expr: Located<TypedExpr>,
+        env: Rc<RefCell<Env>>,
+    },
+}
+
 impl TryFrom<&Located<Token>> for Value {
     type Error = crate::diagnostics::Error;
     fn try_from(value: &Located<Token>) -> Result<Self> {
         match &value.node.value {
-            TokenValue::Boolean(boolean) => Ok(Self::Boolean(*boolean)),
-            TokenValue::Float(float) => Ok(Self::Float(*float)),
-            TokenValue::Integer(integer) => Ok(Self::Integer(*integer)),
+            TokenValue::Literal(literal) => Ok(Self::Literal(literal.clone())),
             TokenValue::None => Ok(Self::None),
-            TokenValue::String(string) => Ok(Self::String(string.clone())),
             _ => err!(
                 ErrorKind::InvalidToken,
                 value.loc.clone(),
@@ -62,45 +69,32 @@ impl TryFrom<&Located<Token>> for Value {
     }
 }
 
-impl Debug for Value {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Boolean(b) => write!(f, "Boolean({b:?})"),
-            Self::Float(fl) => write!(f, "Float({fl:?})"),
-            Self::Integer(i) => write!(f, "Integer({i:?})"),
-            Self::None => write!(f, "None"),
-            Self::String(s) => write!(f, "String({s:?})"),
-            Self::Function {
-                parameter, body, ..
-            } => write!(
-                f,
-                "Function {{ parameter: {parameter:?}, body: {body:?}, ... }}"
-            ),
-            Self::BuiltinFunction { function } => write!(f, "BuiltinFunction({})", function.name()),
-            Self::BuiltinAction { effect } => write!(f, "BuiltinAction({})", effect.name()),
-            Self::Thunk { expr, .. } => {
-                write!(f, "Thunk {{ expression: {expr:?}, ... }}")
-            }
-            Self::Module { path, exports } => write!(f, "Module<{path:?}> : {exports:?}"),
-        }
-    }
-}
-
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Boolean(b) => write!(f, "{b}"),
-            Self::Float(fl) => write!(f, "{fl}"),
-            Self::Integer(i) => write!(f, "{i}"),
+            Self::Literal(literal) => write!(f, "{literal:?}"),
             Self::None => write!(f, "None"),
-            Self::String(s) => write!(f, "{s}"),
-            Self::Function {
-                parameter, body, ..
-            } => write!(f, "Function<parameter: {parameter}, body: {body:?}, ...>"),
+            Self::Function { clauses, .. } => {
+                write!(f, "Function<{:?}>", clauses)
+            }
             Self::BuiltinFunction { function } => write!(f, "BuiltinFunction({})", function.name()),
             Self::BuiltinAction { effect } => write!(f, "BuiltinAction({})", effect.name()),
-            Self::Thunk { expr, .. } => {
-                write!(f, "Thunk<expression: {expr:?}, ...>")
+            Self::Thunk { state } => match &*state.borrow() {
+                ThunkState::Evaluated { value } => write!(f, "Thunk<Evaluated<{value}>>"),
+                ThunkState::Unevaluated { expr, .. } => {
+                    write!(f, "Thunk<expression: {expr:?}, ...>")
+                }
+            },
+            Self::List { elements } => {
+                write!(
+                    f,
+                    "List<[{}]>",
+                    elements
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
             Self::Module { path, exports } => write!(f, "Module<{path:?}> : {exports:?}"),
         }

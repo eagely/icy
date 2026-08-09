@@ -7,60 +7,40 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Debug)]
 pub struct Env {
-    pub identifiers: HashMap<String, Value>,
+    pub idents: HashMap<String, Value>,
     parent: Option<Rc<RefCell<Self>>>,
 }
 
-pub struct EnvBuilder {
-    identifiers: HashMap<String, Value>,
-    parent: Option<Rc<RefCell<Env>>>,
-}
-
-impl EnvBuilder {
-    pub fn root() -> Self {
-        let mut env = Self::default();
-        env.identifiers.insert(
+impl Env {
+    pub fn root() -> Rc<RefCell<Self>> {
+        let mut idents = HashMap::new();
+        idents.insert(
             "println".to_string(),
             Value::BuiltinFunction {
                 function: BuiltinFunction::PrintLn,
             },
         );
-        env.identifiers.insert(
+        idents.insert(
             "readln".to_string(),
             Value::BuiltinAction {
                 effect: BuiltinAction::ReadLn,
             },
         );
-        env
-    }
-    pub fn parent(mut self, parent: Rc<RefCell<Env>>) -> Self {
-        self.parent = Some(parent);
-        self
-    }
-
-    pub fn build(self) -> Rc<RefCell<Env>> {
-        Rc::new(RefCell::new(Env {
-            identifiers: HashMap::new(),
-            parent: Some(Rc::new(RefCell::new(Env {
-                identifiers: self.identifiers,
-                parent: self.parent,
-            }))),
+        Rc::new(RefCell::new(Self {
+            idents,
+            parent: None,
         }))
     }
-}
 
-impl Default for EnvBuilder {
-    fn default() -> Self {
-        Self {
-            identifiers: HashMap::new(),
-            parent: None,
-        }
+    pub fn child_of(parent: Rc<RefCell<Self>>) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self {
+            idents: HashMap::new(),
+            parent: Some(parent),
+        }))
     }
-}
 
-impl Env {
     pub fn get(&self, key: &str, loc: &Rc<Loc>) -> Result<Value> {
-        let value = if let Some(value) = self.identifiers.get(key).cloned() {
+        let value = if let Some(value) = self.idents.get(key).cloned() {
             value
         } else if let Some(parent) = &self.parent {
             parent.borrow().get(key, loc)?
@@ -72,6 +52,6 @@ impl Env {
     }
 
     pub fn set(&mut self, key: String, value: Value) {
-        self.identifiers.insert(key, value);
+        self.idents.insert(key, value);
     }
 }

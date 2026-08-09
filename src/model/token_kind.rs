@@ -39,16 +39,11 @@ pub enum TokenKind {
     Then,
     Elif,
     Else,
-    True,
-    False,
-    Null,
     Pub,
     Use,
-    Identifier,
-    Float,
-    Integer,
-    String,
-    Unknown,
+    Ident,
+    Literal,
+    Ty,
 }
 
 impl Display for TokenKind {
@@ -91,33 +86,26 @@ impl Display for TokenKind {
             Self::Then => "then",
             Self::Elif => "elif",
             Self::Else => "else",
-            Self::True => "true",
-            Self::False => "false",
-            Self::Null => "null",
             Self::Pub => "pub",
             Self::Use => "use",
-            Self::Identifier => "identifier",
-            Self::Float => "float",
-            Self::Integer => "integer",
-            Self::String => "string",
-            Self::Unknown => "unknown",
+            Self::Ident => "identifier",
+            Self::Literal => "literal",
+            Self::Ty => "type",
         };
         write!(f, "{s}")
     }
 }
 
 impl TokenKind {
-    pub const fn is_primary(self) -> bool {
+    pub const fn can_start_pattern(self) -> bool {
         matches!(
             self,
-            Self::True
-                | Self::False
-                | Self::LeftParenthesis
-                | Self::Null
-                | Self::Identifier
-                | Self::Integer
-                | Self::String
+            Self::LeftBracket | Self::Literal | Self::Ident | Self::Underscore
         )
+    }
+
+    pub const fn is_primary(self) -> bool {
+        matches!(self, Self::Literal | Self::LeftParenthesis | Self::Ident)
     }
 
     pub const fn is_operator(self) -> bool {
@@ -148,16 +136,12 @@ impl TokenKind {
     pub const fn can_start_expr(self) -> bool {
         matches!(
             self,
-            Self::Identifier
+            Self::Ident
                 | Self::Bang
                 | Self::Minus
                 | Self::LeftParenthesis
-                | Self::True
-                | Self::False
-                | Self::Null
-                | Self::Float
-                | Self::Integer
-                | Self::String
+                | Self::LeftBracket
+                | Self::Literal
                 | Self::If
         )
     }

@@ -1,4 +1,5 @@
 use super::{Located, Token};
+use crate::model::Pat;
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -15,7 +16,7 @@ pub enum Expr {
         function: Box<Located<Self>>,
         arg: Box<Located<Self>>,
     },
-    Identifier {
+    Ident {
         token: Located<Token>,
     },
     If {
@@ -23,8 +24,11 @@ pub enum Expr {
         otherwise: Box<Located<Self>>,
     },
     Lambda {
-        param: Located<Token>,
+        pattern: Located<Pat>,
         body: Box<Located<Self>>,
+    },
+    List {
+        elements: Vec<Located<Self>>,
     },
     Literal {
         token: Located<Token>,

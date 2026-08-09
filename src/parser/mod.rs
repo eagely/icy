@@ -3,9 +3,9 @@ pub mod precedence;
 pub use precedence::Precedence;
 
 use crate::{
-    diagnostics::{Error, ErrorKind, Result},
+    diagnostics::{ErrorKind, Result},
     err,
-    model::{Expr, Loc, Located, LocatedExt, Stmt, Token, TokenKind},
+    model::{Clause, Expr, Loc, Located, LocatedExt, Pat, Stmt, Token, TokenKind, TokenValue},
 };
 use std::{path::PathBuf, rc::Rc};
 
@@ -30,20 +30,50 @@ pub struct Parser {
 impl Parser {
     pub const fn new() -> Self {
         Self {
-            tokens: vec![],
+            tokens: Vec::new(),
             index: 0,
         }
     }
 
     pub fn parse(&mut self, tokens: Vec<Located<Token>>) -> Result<Vec<Located<Stmt>>> {
         self.tokens = tokens;
-        let mut stmts = vec![];
+        let mut stmts: Vec<Located<Stmt>> = vec![];
 
         while !self.is_eof() {
             let stmt = self.parse_stmt()?;
-            stmts.push(stmt);
+            Self::merge_function_clause(&mut stmts, stmt)?;
         }
         Ok(stmts)
+    }
+
+    fn merge_function_clause(stmts: &mut Vec<Located<Stmt>>, stmt: Located<Stmt>) -> Result<()> {
+        if let Stmt::FunctionDefinition { name, clauses } = stmt.node {
+            if let Some(last) = stmts.last_mut()
+                && let Stmt::FunctionDefinition {
+                    name: last_name,
+                    clauses: last_clauses,
+                } = &mut last.node
+                && last_name.node == name.node
+            {
+                if clauses
+                    .iter()
+                    .any(|c| c.patterns.len() != clauses[0].patterns.len())
+                {
+                    return err!(
+                        ErrorKind::InvalidArguments,
+                        stmt.loc,
+                        "All clauses of a function definition must have matching arity"
+                    );
+                }
+                last_clauses.extend(clauses);
+                return Ok(());
+            }
+            stmts.push(Stmt::FunctionDefinition { name, clauses }.at(stmt.loc));
+            Ok(())
+        } else {
+            stmts.push(stmt);
+            Ok(())
+        }
     }
 
     fn current(&self) -> Option<Located<Token>> {
@@ -75,7 +105,7 @@ impl Parser {
     }
 
     fn is_end_of_expr(&self) -> bool {
-        self.is_eof() || self.current_is(TokenKind::Semicolon)
+        self.current_is(TokenKind::Comma) || self.current_is(TokenKind::Semicolon) || self.is_eof()
     }
 
     fn current_or_eof(&self) -> Result<Located<Token>> {
@@ -89,22 +119,50 @@ impl Parser {
                 self.advance();
                 Ok(token)
             }
-            _ => err!(ErrorKind::UnterminatedStmt, token.loc, "Expected Semicolon"),
+            _ => err!(
+                ErrorKind::UnterminatedStatement,
+                token.loc,
+                "Expected Semicolon"
+            ),
         }
+    }
+
+    fn looks_like_definition(&mut self) -> bool {
+        if !self.current_is(TokenKind::Ident) {
+            return false;
+        }
+
+        let saved = self.index;
+        self.advance();
+
+        let mut ok = true;
+        while self
+            .current_or_eof()
+            .is_ok_and(|t| t.node.kind.can_start_pattern())
+        {
+            if self.parse_pattern().is_err() {
+                ok = false;
+                break;
+            }
+        }
+
+        let result = ok && self.current_is(TokenKind::Equal);
+        self.index = saved;
+        result
     }
 
     fn parse_stmt(&mut self) -> Result<Located<Stmt>> {
-        let parse_use = self.parse_use();
+        let stmt = self.parse_use()?;
         self.consume_semicolon()?;
-        parse_use
+        Ok(stmt)
     }
 
     fn parse_use(&mut self) -> Result<Located<Stmt>> {
-        let loc = self.current_loc()?;
-
         if !self.current_is(TokenKind::Use) && !self.current_is(TokenKind::Pub) {
             return self.parse_procedure();
         }
+
+        let loc = self.current_loc()?;
 
         let public = self.current_is(TokenKind::Pub);
         if public {
@@ -122,27 +180,15 @@ impl Parser {
 
         let mut path = PathBuf::from(".");
         let first = self.current_or_eof()?;
-        let mut name = first.node.get_identifier_name().ok_or_else(|| {
-            Error::with_help(
-                ErrorKind::ExpectedExpr,
-                first.loc,
-                "Expected identifier after use",
-            )
-        })?;
-        path.push(&name);
+        let mut name = first.expect_ident_name("Expected identifier after use")?;
+        path.push(&name.node);
         self.advance();
 
         while self.current_is(TokenKind::Dot) {
             self.advance();
             let next = self.current_or_eof()?;
-            name = next.node.get_identifier_name().ok_or_else(|| {
-                Error::with_help(
-                    ErrorKind::ExpectedExpr,
-                    next.loc,
-                    "Expected identifier after . in import path",
-                )
-            })?;
-            path.push(&name);
+            name = next.expect_ident_name("Expected identifier after . in import path")?;
+            path.push(&name.node);
             self.advance();
         }
 
@@ -167,14 +213,8 @@ impl Parser {
 
         let name = self.current_or_eof()?;
         let loc = name.loc.clone();
-
-        if name.node.kind != TokenKind::Identifier {
-            return err!(
-                ErrorKind::MissingIdentifier,
-                loc,
-                "The proc keyword must be followed by the procedure name",
-            );
-        }
+        let name =
+            name.expect_ident_name("The proc keyword must be followed by the procedure name")?;
 
         self.advance();
 
@@ -183,7 +223,7 @@ impl Parser {
         let mut stmts = Vec::new();
 
         while !self.current_is(TokenKind::RightBrace) {
-            stmts.push(self.parse_stmt()?);
+            Self::merge_function_clause(&mut stmts, self.parse_stmt()?)?;
         }
 
         self.advance();
@@ -196,130 +236,161 @@ impl Parser {
             return self.parse_definition();
         }
 
-        let name = self.current_or_eof()?;
-
+        let name = self
+            .current_or_eof()?
+            .expect_ident_name("Expected identifier at the start of a function declaration")?;
         let loc = name.loc.clone();
 
-        match name.node.kind {
-            TokenKind::Identifier => {
-                self.advance();
-                self.advance();
-                let mut types = vec![];
-                while self.current_is(TokenKind::Underscore)
-                    || self.current_is(TokenKind::Identifier)
-                {
-                    let token = self.current_or_eof()?;
-                    self.advance();
-                    types.push(token);
-                }
-                Ok(Stmt::FunctionDeclaration { name, types }.at(loc))
+        self.advance();
+        self.advance();
+        let mut types = Vec::new();
+        loop {
+            let token = self.current_or_eof()?;
+            let ty = match token.node.value {
+                TokenValue::Ty(ty) => ty,
+                _ => break,
             }
-            _ => err!(
-                ErrorKind::ExpectedExpr,
-                loc,
-                "Expected identifier at the start of a function declaration",
-            ),
+            .at(token.loc);
+            self.advance();
+            types.push(ty);
+        }
+        Ok(Stmt::FunctionDeclaration { name, types }.at(loc))
+    }
+
+    fn parse_pattern(&mut self) -> Result<Located<Pat>> {
+        let first = self.parse_single_pattern()?;
+        if !self.current_is(TokenKind::Pipe) {
+            return Ok(first);
+        }
+        let loc = first.loc.clone();
+        let mut patterns = vec![first];
+        while self.current_is(TokenKind::Pipe) {
+            self.advance();
+            patterns.push(self.parse_single_pattern()?);
+        }
+        Ok(Pat::Group { patterns }.at(loc))
+    }
+
+    fn parse_single_pattern(&mut self) -> Result<Located<Pat>> {
+        let c = self.current_or_eof()?;
+        let base = match c.node.kind {
+            TokenKind::Underscore => {
+                self.advance();
+                Pat::Any.at(c.loc)
+            }
+            TokenKind::Ident => {
+                self.advance();
+                Pat::Param {
+                    name: c.expect_ident_name("unreachable").unwrap().node,
+                }
+                .at(c.loc)
+            }
+            TokenKind::Literal => {
+                self.advance();
+                let TokenValue::Literal(value) = c.node.value else {
+                    unreachable!("TokenKind::Literal token must carry TokenValue::Literal")
+                };
+                Pat::Lit { value }.at(c.loc)
+            }
+            TokenKind::LeftBracket if self.next_is(1, TokenKind::RightBracket) => {
+                self.advance();
+                self.advance();
+                Pat::EmptyList.at(c.loc)
+            }
+            _ => {
+                return err!(
+                    ErrorKind::NotAPattern,
+                    c.loc,
+                    format!("Expected a pattern, found {:?}", c.node.kind)
+                );
+            }
+        };
+
+        if self.current_is(TokenKind::Colon) {
+            self.advance();
+            let xs = self.parse_single_pattern()?;
+            let loc = base.loc.clone();
+            Ok(Pat::Cons {
+                x: Box::new(base),
+                xs: Box::new(xs),
+            }
+            .at(loc))
+        } else {
+            Ok(base)
         }
     }
 
     fn parse_definition(&mut self) -> Result<Located<Stmt>> {
-        if !self.current_is(TokenKind::Identifier)
-            || self.tokens[self.index..]
-                .iter()
-                .find(|t| !t.node.kind.is_primary())
-                .is_none_or(|t| t.node.kind != TokenKind::Equal)
-        {
+        if !self.looks_like_definition() {
             let expr = self.parse_expr(Precedence::None)?;
             let loc = expr.loc.clone();
             return Ok(Stmt::Expr { expr }.at(loc));
         }
 
-        let name = self.current_or_eof()?;
+        let name = self
+            .current_or_eof()?
+            .expect_ident_name("guaranteed to be an identifier")
+            .unwrap();
+        let loc = name.loc.clone();
 
         self.advance();
 
-        if self.current_is(TokenKind::Identifier) {
-            let mut parameters = vec![];
-
-            while let Some(t) = self.current() {
-                if !t.node.kind.is_primary() {
-                    break;
-                }
-                parameters.push(t);
-                self.advance();
+        if self.current_or_eof()?.node.kind.can_start_pattern() {
+            let mut patterns = Vec::new();
+            while self.current_or_eof()?.node.kind.can_start_pattern() {
+                patterns.push(self.parse_pattern()?);
             }
-
-            self.advance();
+            consume!(self, TokenKind::Equal, loc);
 
             let body = self.parse_expr(Precedence::None)?;
             let loc = body.loc.clone();
-            Self::curry_definition(name, parameters, body, loc)
+
+            Ok(Stmt::FunctionDefinition {
+                name,
+                clauses: vec![Clause { patterns, body }],
+            }
+            .at(loc))
         } else {
             self.advance();
+
             let body = self.parse_expr(Precedence::None)?;
             let loc = body.loc.clone();
             Ok(Stmt::VariableDefinition { name, body }.at(loc))
         }
     }
 
-    fn curry_definition(
-        name: Located<Token>,
-        parameters: Vec<Located<Token>>,
+    fn curry(
+        patterns: impl DoubleEndedIterator<Item = Located<Pat>>,
         body: Located<Expr>,
-        loc: Rc<Loc>,
-    ) -> Result<Located<Stmt>> {
-        let mut curried_lambda = body;
-
-        let mut parameters = parameters.into_iter();
-        let Some(first) = parameters.next() else {
-            return err!(
-                ErrorKind::MissingParameter,
-                loc,
-                "Expected at least one parameter in a function definition"
-            );
-        };
-
-        for parameter in parameters.rev() {
-            curried_lambda = Expr::Lambda {
-                param: parameter,
-                body: Box::new(curried_lambda),
+    ) -> Located<Expr> {
+        let mut curried = body;
+        for pattern in patterns.rev() {
+            let loc = pattern.loc.clone();
+            curried = Expr::Lambda {
+                pattern,
+                body: Box::new(curried),
             }
-            .at(loc.clone());
+            .at(loc);
         }
-
-        Ok(Stmt::FunctionDefinition {
-            name,
-            parameter: first,
-            body: curried_lambda,
-        }
-        .at(loc))
+        curried
     }
 
     fn parse_lambda(&mut self) -> Result<Located<Expr>> {
-        let mut parameters = vec![];
+        let mut patterns = vec![];
         let mut loc = self.current_loc()?;
 
-        while self.current_is(TokenKind::Identifier) {
-            let parameter = self.current_or_eof()?;
-            loc = parameter.loc.clone();
-            parameters.push(parameter);
-            self.advance();
+        while self.current_or_eof()?.node.kind.can_start_pattern() {
+            let pattern = self.parse_pattern()?;
+            loc = pattern.loc.clone();
+            patterns.push(pattern);
         }
 
         consume!(self, TokenKind::Dollar, loc);
 
-        let body = self.parse_expr(Precedence::None)?;
-
-        let mut curried_lambda = body;
-        for parameter in parameters.into_iter().rev() {
-            curried_lambda = Expr::Lambda {
-                param: parameter,
-                body: Box::new(curried_lambda),
-            }
-            .at(loc.clone());
-        }
-
-        Ok(curried_lambda)
+        Ok(Self::curry(
+            patterns.into_iter(),
+            self.parse_expr(Precedence::None)?,
+        ))
     }
 
     fn parse_member(&mut self, mut expr: Located<Expr>) -> Result<Located<Expr>> {
@@ -327,23 +398,17 @@ impl Parser {
             self.advance();
             let field = self.current_or_eof()?;
             let loc = field.loc.clone();
-            let field = field.node.get_identifier_name().ok_or_else(|| {
-                Error::with_help(
-                    ErrorKind::ExpectedExpr,
-                    field.loc,
-                    format!(
-                        "Expected an identifier after '.' in member access but found {}",
-                        field.node.kind
-                    ),
-                )
-            })?;
+            let field = field.expect_ident_name(format!(
+                "Expected an identifier after '.' in member access but found {}",
+                field.node.kind
+            ))?;
 
             self.advance();
             expr = Expr::Member {
                 receiver: Box::new(expr),
-                field: field.at(loc.clone()),
+                field,
             }
-            .at(loc)
+            .at(loc);
         }
         Ok(expr)
     }
@@ -352,20 +417,6 @@ impl Parser {
         let mut left = self.parse_prefix()?;
 
         while !self.is_end_of_expr() {
-            if self.current_is(TokenKind::If) && Precedence::Conditional > precedence {
-                self.advance();
-                left = self.parse_if()?;
-                continue;
-            }
-
-            if let Some(token) = self.current() {
-                let current_precedence = Precedence::from(token.node.kind);
-                if current_precedence > precedence {
-                    left = self.parse_infix(left, current_precedence)?;
-                    continue;
-                }
-            }
-
             if self.current().is_some_and(|t| t.node.kind.can_start_expr())
                 && !self.current().is_some_and(|t| t.node.kind.is_operator())
                 && Precedence::Application > precedence
@@ -378,7 +429,13 @@ impl Parser {
                 .at(loc);
                 continue;
             }
-
+            if let Some(token) = self.current() {
+                let current_precedence = Precedence::from(token.node.kind);
+                if current_precedence > precedence {
+                    left = self.parse_infix(left, current_precedence)?;
+                    continue;
+                }
+            }
             break;
         }
 
@@ -399,36 +456,41 @@ impl Parser {
                 }
                 .at(loc))
             }
-
-            TokenKind::Identifier => {
-                if self.current_is(TokenKind::Identifier)
-                    && self.tokens[self.index..]
-                        .iter()
-                        .find(|t| t.node.kind != TokenKind::Identifier)
-                        .is_some_and(|t| t.node.kind == TokenKind::Dollar)
+            TokenKind::Ident => {
+                if self.tokens[self.index..]
+                    .iter()
+                    .find(|t| !t.node.kind.can_start_pattern())
+                    .is_some_and(|t| t.node.kind == TokenKind::Dollar)
                 {
                     self.parse_lambda()
                 } else {
                     self.advance();
-                    let mut expr = Expr::Identifier { token }.at(loc);
+                    let mut expr = Expr::Ident { token }.at(loc);
                     expr = self.parse_member(expr)?;
                     Ok(expr)
                 }
             }
-
             TokenKind::LeftParenthesis => {
                 self.advance();
                 let expr = self.parse_expr(Precedence::None)?;
                 consume!(self, TokenKind::RightParenthesis, loc);
                 Ok(expr)
             }
-            TokenKind::True
-            | TokenKind::False
-            | TokenKind::Null
-            | TokenKind::Float
-            | TokenKind::Integer
-            | TokenKind::String
-            | TokenKind::Underscore => {
+            TokenKind::LeftBracket => {
+                let loc = self.current_loc()?;
+                self.advance();
+                let mut elements: Vec<Located<Expr>> = Vec::new();
+                while !self.current_is(TokenKind::RightBracket) {
+                    let expr = self.parse_expr(Precedence::None)?;
+                    if self.current_is(TokenKind::Comma) {
+                        self.advance();
+                    }
+                    elements.push(expr);
+                }
+                self.advance();
+                Ok(Expr::List { elements }.at(loc))
+            }
+            TokenKind::Literal => {
                 self.advance();
                 Ok(Expr::Literal { token }.at(loc))
             }
@@ -436,10 +498,10 @@ impl Parser {
                 self.advance();
                 self.parse_if()
             }
-            _ => err!(
+            other => err!(
                 ErrorKind::ExpectedExpr,
                 loc,
-                format!("Unexpected token in expression")
+                format!("Unexpected {other} in expression")
             ),
         }
     }

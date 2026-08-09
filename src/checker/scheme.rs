@@ -1,6 +1,5 @@
-use crate::{checker::Constraint, model::Located};
-
 use super::Ty;
+use crate::{checker::Constraint, model::Located};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scheme {
