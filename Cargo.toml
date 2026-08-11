@@ -1,19 +1,10 @@
-[package]
-name = "icy"
+[workspace]
+members = ["icy", "runtime"]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 authors = ["eagely"]
 edition = "2024"
-description = "An interpreter for a functional programming language"
-readme = "README.md"
 repository = "https://codeberg.org/eagely/icy"
 license-file = "LICENSE"
-keywords = ["icy"]
-categories = ["compilers"]
-
-[lints.clippy]
-all = "warn"
-pedantic = "warn"
-nursery = "warn"
-cargo = "warn"
-
-[dependencies]

@@ -1,0 +1,11 @@
+[package]
+name = "runtime"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Allocation and lazy-evaluation runtime support for the icy compiler"
+repository.workspace = true
+license-file.workspace = true
+
+[lib]
+crate-type = ["staticlib"]

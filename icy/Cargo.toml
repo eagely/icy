@@ -1,0 +1,19 @@
+[package]
+name = "icy"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+readme.workspace = true
+repository.workspace = true
+license-file.workspace = true
+keywords = ["icy"]
+categories = ["compilers"]
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+nursery = "warn"
+cargo = "warn"
+
+[dependencies]
+inkwell = { version = "0.10.0", features = ["llvm22-1"] }
