@@ -12,13 +12,16 @@ mod exhaustiveness;
 
 use crate::{
     checker::exhaustiveness::Ctor,
-    diagnostics::{Error, ErrorKind, Result, Warning, WarningKind},
-    err,
+    diagnostics::{ErrorKind, Result, Warning, WarningKind},
+    err, error,
     model::{
         Clause,
         Expr::{self},
-        Lit, Loc, Located, LocatedExt, Pat, Stmt, TokenKind, TokenValue, Ty, TypedClause,
-        TypedExpr, TypedExprKind,
+        Lit, Loc, Located, LocatedExt, Pat, Stmt, Ty, TypedClause, TypedExpr,
+        TypedExprKind::{self},
+        UnaryOp,
+        ops::BinOp,
+        ty::TyVar,
         typed_stmt::TypedStmt,
     },
 };
@@ -30,7 +33,22 @@ use std::{
     rc::Rc,
 };
 
-pub struct Checker {
+pub struct CheckResult {
+    pub stmts: Result<Vec<Located<TypedStmt>>>,
+    pub exports: HashMap<String, Scheme>,
+    pub warnings: Vec<Warning>,
+}
+
+pub fn check(
+    stmts: Vec<Located<Stmt>>,
+    ty_deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
+) -> CheckResult {
+    let mut ctx = InferCtx::new();
+    let mut checker = Checker::new(TyEnv::root(&mut ctx), ctx, ty_deps);
+    checker.check(stmts)
+}
+
+struct Checker {
     env: Rc<RefCell<TyEnv>>,
     ctx: InferCtx,
     declarations: HashMap<String, Scheme>,
@@ -39,14 +57,8 @@ pub struct Checker {
     private_names: HashSet<String>,
 }
 
-pub struct CheckResult {
-    pub stmts: Result<Vec<Located<TypedStmt>>>,
-    pub exports: HashMap<String, Scheme>,
-    pub warnings: Vec<Warning>,
-}
-
 impl Checker {
-    pub fn new(
+    fn new(
         env: Rc<RefCell<TyEnv>>,
         ctx: InferCtx,
         deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
@@ -61,7 +73,7 @@ impl Checker {
         }
     }
 
-    pub fn check(&mut self, stmts: Vec<Located<Stmt>>) -> CheckResult {
+    fn check(&mut self, stmts: Vec<Located<Stmt>>) -> CheckResult {
         CheckResult {
             stmts: (|| {
                 let stmts = stmts
@@ -83,38 +95,23 @@ impl Checker {
     }
 
     fn apply(&self, ty: &Ty) -> Ty {
-        match ty {
-            Ty::Var(v) => self
-                .ctx
-                .subst
-                .get(v)
-                .as_ref()
-                .map_or(Ty::Var(*v), |t| self.apply(t)),
+        match ty.chase() {
+            Ty::Var(v) => Ty::Var(v),
             Ty::Arrow { param, ret } => Ty::Arrow {
-                param: Box::new(self.apply(param)),
-                ret: Box::new(self.apply(ret)),
+                param: Box::new(self.apply(&param)),
+                ret: Box::new(self.apply(&ret)),
             },
             Ty::Action { ret } => Ty::Action {
-                ret: Box::new(self.apply(ret)),
+                ret: Box::new(self.apply(&ret)),
             },
             Ty::List { elements } => Ty::List {
-                elements: Box::new(self.apply(elements)),
+                elements: Box::new(self.apply(&elements)),
             },
-            other => other.clone(),
+            other => other,
         }
     }
 
-    fn occurs(v: usize, ty: &Ty) -> bool {
-        match ty {
-            Ty::Var(v2) => &v == v2,
-            Ty::Arrow { param, ret } => Self::occurs(v, param) || Self::occurs(v, ret),
-            Ty::Action { ret } => Self::occurs(v, ret),
-            Ty::List { elements } => Self::occurs(v, elements),
-            _ => false,
-        }
-    }
-
-    fn free_vars(&self, ty: &Ty, out: &mut HashSet<usize>) {
+    fn free_vars(&self, ty: &Ty, out: &mut HashSet<TyVar>) {
         match self.apply(ty) {
             Ty::Var(v) => {
                 out.insert(v);
@@ -133,7 +130,7 @@ impl Checker {
         }
     }
 
-    fn env_free_vars(&self, env: &Rc<RefCell<TyEnv>>) -> HashSet<usize> {
+    fn env_free_vars(&self, env: &Rc<RefCell<TyEnv>>) -> HashSet<TyVar> {
         let mut out = HashSet::new();
         for scheme in env.borrow().bindings.values() {
             let mut vars = HashSet::new();
@@ -156,10 +153,10 @@ impl Checker {
         match (a, b) {
             (Ty::Var(v1), Ty::Var(v2)) if v1 == v2 => Ok(()),
             (Ty::Var(v), ty) | (ty, Ty::Var(v)) => {
-                if Self::occurs(v, &ty) {
+                if ty.occurs(&v) {
                     err!(ErrorKind::InfiniteType, loc)
                 } else {
-                    self.ctx.subst.insert(v, ty);
+                    v.bind(ty);
                     Ok(())
                 }
             }
@@ -186,12 +183,12 @@ impl Checker {
         let mut ty_vars = HashSet::new();
         self.free_vars(ty, &mut ty_vars);
         let env_vars = self.env_free_vars(&self.env);
-        let vars: Vec<usize> = ty_vars.difference(&env_vars).copied().collect();
+        let vars: Vec<TyVar> = ty_vars.difference(&env_vars).cloned().collect();
 
         let (mine, rest) = take(&mut self.ctx.constraints)
             .into_iter()
             .partition(|constraint| match constraint.node {
-                Constraint::Addable(v) => match self.apply(&Ty::Var(v)) {
+                Constraint::Addable(ref v) => match self.apply(&Ty::Var(v.clone())) {
                     Ty::Var(resolved) => vars.contains(&resolved),
                     _ => false,
                 },
@@ -204,29 +201,8 @@ impl Checker {
         }
     }
 
-    fn substitute_vars(ty: &Ty, mapping: &HashMap<usize, Ty>) -> Ty {
+    fn resolve_ty(&mut self, ty: &Ty, vars: &mut HashMap<String, TyVar>) -> Ty {
         match ty {
-            Ty::Var(v) => mapping.get(v).cloned().unwrap_or(Ty::Var(*v)),
-            Ty::Arrow { param, ret } => Ty::Arrow {
-                param: Box::new(Self::substitute_vars(param, mapping)),
-                ret: Box::new(Self::substitute_vars(ret, mapping)),
-            },
-            Ty::Action { ret } => Ty::Action {
-                ret: Box::new(Self::substitute_vars(ret, mapping)),
-            },
-            Ty::List { elements } => Ty::List {
-                elements: Box::new(Self::substitute_vars(elements, mapping)),
-            },
-            other => other.clone(),
-        }
-    }
-
-    fn resolve_ty(&mut self, ty: &Ty, vars: &mut HashMap<String, usize>) -> Ty {
-        match ty {
-            Ty::Named { name } => {
-                let v = *vars.entry(name.clone()).or_insert(self.ctx.fresh_id());
-                Ty::Var(v)
-            }
             Ty::Arrow { param, ret } => Ty::Arrow {
                 param: Box::new(self.resolve_ty(param, vars)),
                 ret: Box::new(self.resolve_ty(ret, vars)),
@@ -242,20 +218,24 @@ impl Checker {
     }
 
     fn instantiate(&mut self, scheme: &Scheme) -> Ty {
-        let mapping: HashMap<usize, Ty> =
-            scheme.vars.iter().map(|&v| (v, self.ctx.fresh())).collect();
+        let mapping: HashMap<TyVar, Ty> = scheme
+            .vars
+            .iter()
+            .cloned()
+            .map(|v| (v, self.ctx.fresh()))
+            .collect();
         for constraint in &scheme.constraints {
-            match constraint.node {
+            match &constraint.node {
                 Constraint::Addable(v) => {
                     if let Some(Ty::Var(fresh)) = mapping.get(&v) {
                         self.ctx
                             .constraints
-                            .push(Constraint::Addable(*fresh).at(constraint.loc.clone()));
+                            .push(Constraint::Addable(fresh.clone()).at(constraint.loc.clone()));
                     }
                 }
             }
         }
-        Self::substitute_vars(&self.apply(&scheme.ty), &mapping)
+        self.apply(&scheme.ty).substitute(&mapping)
     }
 
     fn check_constraints(&mut self) -> Result<()> {
@@ -267,7 +247,7 @@ impl Checker {
                     self.warnings.push(Warning::with_help(
                         WarningKind::UnusedGeneric,
                         c.loc.clone(),
-                        format!("Ambiguous types for '+', expected Int or Str, found unresolved generic type 't{v}")
+                        format!("Ambiguous types for '+', expected Int or Str, found unresolved generic type 't{}", v)
                     ));
                 }
                 other => {
@@ -508,32 +488,21 @@ impl Checker {
         let loc = expr.loc.clone();
 
         let (kind, ty) = match expr.node {
-            Expr::Literal { token } => {
-                let ty = match &token.node.value {
-                    TokenValue::Literal(literal) => match literal {
-                        Lit::Int(_) => Ty::Int,
-                        Lit::Float(_) => Ty::Float,
-                        Lit::Str(_) => Ty::Str,
-                        Lit::Bool(_) => Ty::Bool,
-                    },
-                    _ => {
-                        return err!(
-                            ErrorKind::UnsupportedExpr,
-                            loc,
-                            "Token is not a valid literal",
-                        );
-                    }
+            Expr::Literal { value } => {
+                let ty = match value.node {
+                    Lit::Int(_) => Ty::Int,
+                    Lit::Float(_) => Ty::Float,
+                    Lit::Str(_) => Ty::Str,
+                    Lit::Bool(_) => Ty::Bool,
                 };
-                (TypedExprKind::Literal { token }, ty)
+                (TypedExprKind::Lit { value }, ty)
             }
 
-            Expr::Ident { token } => {
-                let name = token.expect_ident_name("Expected an identifier")?;
-
+            Expr::Ident { name } => {
                 let scheme = &self.env.borrow().get(&name.node).ok_or_else(|| {
-                    Error::with_help(
+                    error!(
                         ErrorKind::InvalidIdentifier,
-                        token.loc.clone(),
+                        name.loc.clone(),
                         format!("Unknown identifier '{name}'"),
                     )
                 })?;
@@ -544,35 +513,28 @@ impl Checker {
                         if self.ctx.pure {
                             return err!(
                                 ErrorKind::DisallowedImpureCall,
-                                token.loc,
-                                "Cannot call an action from outside a procedure"
+                                name.loc,
+                                "Cannot call an action from outside an impure block"
                             );
                         }
                         *ret
                     }
                     other => other,
                 };
-                (TypedExprKind::Ident { token }, ty)
+                (TypedExprKind::Ident { name }, ty)
             }
 
             Expr::Unary { op, expr } => {
                 let expr = Box::new(self.infer_expr(*expr)?);
 
-                let ty = match op.node.kind {
-                    TokenKind::Bang => {
+                let ty = match op.node {
+                    UnaryOp::Not => {
                         self.unify(&expr.node.ty, &Ty::Bool, loc.clone())?;
                         Ty::Bool
                     }
-                    TokenKind::Minus => {
+                    UnaryOp::Neg => {
                         self.unify(&expr.node.ty, &Ty::Int, loc.clone())?;
                         Ty::Int
-                    }
-                    _ => {
-                        return err!(
-                            ErrorKind::UnsupportedExpr,
-                            op.loc.clone(),
-                            format!("Unsupported unary operator: {:?}", op.node.kind)
-                        );
                     }
                 };
                 (TypedExprKind::Unary { op, expr }, ty)
@@ -587,16 +549,14 @@ impl Checker {
                 self.unify(&left_ty, &right_ty, loc.clone())?;
                 let operand = self.apply(&left_ty);
 
-                let kind = op.node.kind;
-
-                let ty = match kind {
-                    TokenKind::Plus => match operand {
+                let ty = match op.node {
+                    BinOp::Add => match operand {
                         Ty::Int => Ty::Int,
                         Ty::Str => Ty::Str,
                         Ty::Var(v) => {
                             self.ctx
                                 .constraints
-                                .push(Constraint::Addable(v).at(op.loc.clone()));
+                                .push(Constraint::Addable(v.clone()).at(op.loc.clone()));
                             Ty::Var(v)
                         }
                         _ => {
@@ -604,24 +564,20 @@ impl Checker {
                                 ErrorKind::TypeMismatch,
                                 loc,
                                 format!(
-                                    "Incorrect types for '{kind}', expected Int or Str, found {operand}"
+                                    "Incorrect types for '{op}', expected Int or Str, found {operand}"
                                 )
                             );
                         }
                     },
-                    TokenKind::Minus
-                    | TokenKind::Star
-                    | TokenKind::StarStar
-                    | TokenKind::Slash
-                    | TokenKind::Percent => {
+                    BinOp::Sub | BinOp::Mul | BinOp::Pow | BinOp::Div | BinOp::Mod => {
                         match self.unify(&operand, &Ty::Int, loc.clone()) {
                             Ok(a) => a,
                             Err(e) if e.kind == ErrorKind::TypeMismatch => {
                                 return err!(
                                     ErrorKind::TypeMismatch,
-                                    op.loc,
+                                    op.loc.clone(),
                                     format!(
-                                        "Incorrect types for '{kind}', expected Int, found {operand}",
+                                        "Incorrect types for '{op}', expected Int, found {operand}",
                                     )
                                 );
                             }
@@ -629,7 +585,7 @@ impl Checker {
                         }
                         Ty::Int
                     }
-                    TokenKind::Ampersand | TokenKind::Pipe | TokenKind::Caret => match operand {
+                    BinOp::And | BinOp::Or | BinOp::Xor => match operand {
                         Ty::Bool => Ty::Bool,
                         Ty::Int => Ty::Int,
                         _ => {
@@ -637,34 +593,24 @@ impl Checker {
                                 ErrorKind::TypeMismatch,
                                 loc,
                                 format!(
-                                    "Incorrect types for '{kind}', expected Bool or Int, found {operand}"
+                                    "Incorrect types for '{op}', expected Bool or Int, found {operand}"
                                 )
                             );
                         }
                     },
-                    TokenKind::EqualEqual | TokenKind::BangEqual => Ty::Bool,
-                    TokenKind::Greater
-                    | TokenKind::GreaterEqual
-                    | TokenKind::Less
-                    | TokenKind::LessEqual => match operand {
+                    BinOp::Eq | BinOp::Ne => Ty::Bool,
+                    BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le => match operand {
                         Ty::Bool | Ty::Int => Ty::Bool,
                         _ => {
                             return err!(
                                 ErrorKind::TypeMismatch,
                                 loc,
                                 format!(
-                                    "Incorrect types for '{kind}', expected Bool or Int, found {operand}"
+                                    "Incorrect types for '{op}', expected Bool or Int, found {operand}"
                                 )
                             );
                         }
                     },
-                    _ => {
-                        return err!(
-                            ErrorKind::UnsupportedExpr,
-                            loc,
-                            format!("Unsupported binary operator: {op}")
-                        );
-                    }
                 };
 
                 (TypedExprKind::Binary { left, op, right }, ty)
@@ -773,9 +719,16 @@ impl Checker {
             Expr::Member { receiver, field } => {
                 let receiver = Box::new(self.infer_expr(*receiver)?);
                 let ty = match &receiver.node.ty {
-                    Ty::Module { path, exports } => {
+                    Ty::Module { path } => {
+                        let exports = self.deps.get(path).cloned().ok_or_else(|| {
+                            error!(
+                                ErrorKind::ModuleNotFound,
+                                loc.clone(),
+                                format!("Internal error: module {path:?} not found in deps"),
+                            )
+                        })?;
                         let scheme = exports.get(&field.node).ok_or_else(|| {
-                            Error::with_help(
+                            error!(
                                 ErrorKind::ModuleNotFound,
                                 loc.clone(),
                                 format!("No '{}' exported from module {path:?}", field.node),
@@ -819,7 +772,7 @@ impl Checker {
                     let resolved_ty = self.resolve_ty(&raw_ty.node, &mut name_map);
 
                     let scheme = Scheme {
-                        vars: name_map.values().copied().collect(),
+                        vars: name_map.values().cloned().collect(),
                         constraints: Vec::new(),
                         ty: resolved_ty,
                     };
@@ -904,16 +857,17 @@ impl Checker {
                     }
 
                     self.check_exhaustiveness(&typed_clauses, &param_tys, loc.clone())?;
-                    let final_ty = self.apply(&self_ty);
+                    let ty = self.apply(&self_ty);
 
                     self.env = parent_env;
 
-                    let scheme = declared.unwrap_or_else(|| self.generalize(&final_ty));
+                    let scheme = declared.unwrap_or_else(|| self.generalize(&ty));
                     self.env.borrow_mut().set(name.node.clone(), scheme);
 
                     TypedStmt::FunctionDefinition {
                         name,
                         clauses: typed_clauses,
+                        ty,
                     }
                 }
 
@@ -921,7 +875,7 @@ impl Checker {
                     expr: self.infer_expr(expr)?,
                 },
 
-                Stmt::Procedure { name, stmts } => {
+                Stmt::Impure { stmts } => {
                     let parent_env = self.env.clone();
                     self.env = TyEnv::child_of(parent_env.clone());
                     let was_pure = self.ctx.pure;
@@ -935,25 +889,16 @@ impl Checker {
                     self.env = parent_env;
 
                     self.ctx.pure = was_pure;
-                    TypedStmt::Procedure {
-                        name,
+                    TypedStmt::Impure {
                         stmts: typed_stmts,
                     }
                 }
 
                 Stmt::Use { path, name, public } => {
-                    let exports = self.deps.get(&path.node).cloned().ok_or_else(|| {
-                        Error::with_help(
-                            ErrorKind::ModuleNotFound,
-                            path.loc.clone(),
-                            format!("Internal error: module {:?} not found in deps", path.node),
-                        )
-                    })?;
                     self.env.borrow_mut().set_mono(
                         name.node.clone(),
                         Ty::Module {
                             path: path.node.clone(),
-                            exports,
                         },
                     );
 

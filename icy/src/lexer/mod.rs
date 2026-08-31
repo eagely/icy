@@ -1,11 +1,16 @@
 use crate::{
-    diagnostics::{Error, ErrorKind, Result},
-    err,
-    model::{Lit, Loc, Located, LocatedExt, Token, TokenKind, TokenValue, Ty},
+    diagnostics::{ErrorKind, Result},
+    err, error,
+    model::{Lit, Loc, Located, LocatedExt as _, Token, Ty},
 };
 use std::rc::Rc;
 
-pub struct Lexer {
+pub fn lex(source: &str) -> Result<Vec<Located<Token>>> {
+    let mut lexer = Lexer::new(source);
+    lexer.lex()
+}
+
+struct Lexer {
     source: Vec<char>,
     index: usize,
     row: usize,
@@ -13,17 +18,16 @@ pub struct Lexer {
 }
 
 impl Lexer {
-    pub const fn new() -> Self {
+    fn new(source: &str) -> Self {
         Self {
-            source: Vec::new(),
+            source: source.chars().collect(),
             index: 0,
             row: 0,
             bol: 0,
         }
     }
 
-    pub fn lex(&mut self, source: &str) -> Result<Vec<Located<Token>>> {
-        self.source = source.chars().collect();
+    fn lex(&mut self) -> Result<Vec<Located<Token>>> {
         let mut tokens = Vec::new();
         while let Some(c) = self.current() {
             if c == '\n' {
@@ -44,7 +48,7 @@ impl Lexer {
                 continue;
             }
             if c == '(' && self.next(1) == Some(')') {
-                tokens.push(Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Unit)).at(self.loc()));
+                tokens.push(Token::Ty(Ty::Unit).at(self.loc()));
                 self.advance();
                 self.advance();
                 continue;
@@ -84,92 +88,89 @@ impl Lexer {
     }
 
     fn consume_token(&mut self, c: char) -> Result<Token> {
-        Ok(Token::new(
-            match c {
-                '{' => TokenKind::LeftBrace,
-                '}' => TokenKind::RightBrace,
-                '[' => TokenKind::LeftBracket,
-                ']' => TokenKind::RightBracket,
-                '(' => TokenKind::LeftParenthesis,
-                ')' => TokenKind::RightParenthesis,
-                '&' => TokenKind::Ampersand,
-                '!' => {
-                    if self.consume('=') {
-                        TokenKind::BangEqual
-                    } else {
-                        TokenKind::Bang
-                    }
+        Ok(match c {
+            '{' => Token::LeftBrace,
+            '}' => Token::RightBrace,
+            '[' => Token::LeftBracket,
+            ']' => Token::RightBracket,
+            '(' => Token::LeftParenthesis,
+            ')' => Token::RightParenthesis,
+            '&' => Token::Ampersand,
+            '!' => {
+                if self.consume('=') {
+                    Token::BangEqual
+                } else {
+                    Token::Bang
                 }
-                '^' => TokenKind::Caret,
-                '|' => TokenKind::Pipe,
-                '+' => TokenKind::Plus,
-                '-' => TokenKind::Minus,
-                '*' => {
-                    if self.consume('*') {
-                        TokenKind::StarStar
-                    } else {
-                        TokenKind::Star
-                    }
+            }
+            '^' => Token::Caret,
+            '|' => Token::Pipe,
+            '+' => Token::Plus,
+            '-' => Token::Minus,
+            '*' => {
+                if self.consume('*') {
+                    Token::StarStar
+                } else {
+                    Token::Star
                 }
-                '/' => TokenKind::Slash,
-                '%' => TokenKind::Percent,
-                '=' => {
-                    if self.consume('=') {
-                        TokenKind::EqualEqual
-                    } else {
-                        TokenKind::Equal
-                    }
+            }
+            '/' => Token::Slash,
+            '%' => Token::Percent,
+            '=' => {
+                if self.consume('=') {
+                    Token::EqualEqual
+                } else {
+                    Token::Equal
                 }
-                '<' => {
-                    if self.consume('=') {
-                        TokenKind::LessEqual
-                    } else {
-                        TokenKind::Less
-                    }
+            }
+            '<' => {
+                if self.consume('=') {
+                    Token::LessEqual
+                } else {
+                    Token::Less
                 }
-                '>' => {
-                    if self.consume('=') {
-                        TokenKind::GreaterEqual
-                    } else {
-                        TokenKind::Greater
-                    }
+            }
+            '>' => {
+                if self.consume('=') {
+                    Token::GreaterEqual
+                } else {
+                    Token::Greater
                 }
-                '@' => TokenKind::At,
-                ':' => TokenKind::Colon,
-                ',' => TokenKind::Comma,
-                '$' => TokenKind::Dollar,
-                '.' => TokenKind::Dot,
-                '#' => TokenKind::Hash,
-                '?' => TokenKind::QuestionMark,
-                ';' => TokenKind::Semicolon,
-                '_' => TokenKind::Underscore,
-                '\'' => {
-                    return err!(
-                        ErrorKind::ReservedToken,
+            }
+            '@' => Token::At,
+            ':' => Token::Colon,
+            ',' => Token::Comma,
+            '$' => Token::Dollar,
+            '.' => Token::Dot,
+            '#' => Token::Hash,
+            '?' => Token::QuestionMark,
+            ';' => Token::Semicolon,
+            '_' => Token::Underscore,
+            '\'' => {
+                return err!(
+                    ErrorKind::ReservedToken,
+                    self.loc(),
+                    "The single quote ' is reseved for future use.",
+                );
+            }
+            '"' => return self.consume_string(),
+            _ => {
+                return if c.is_ascii_digit() {
+                    self.consume_number()
+                } else if c.is_alphabetic() || c == '_' {
+                    Ok(self.consume_ident_or_keyword())
+                } else {
+                    err!(
+                        ErrorKind::UnknownToken,
                         self.loc(),
-                        "The single quote ' is reseved for future use.",
-                    );
-                }
-                '"' => return self.consume_string(),
-                _ => {
-                    return if c.is_ascii_digit() {
-                        self.consume_number()
-                    } else if c.is_alphabetic() || c == '_' {
-                        Ok(self.consume_ident())
-                    } else {
-                        return err!(
-                            ErrorKind::UnknownToken,
-                            self.loc(),
-                            format!("Unknown token: {c}"),
-                        );
-                    };
-                }
-            },
-            TokenValue::None,
-        ))
+                        format!("Unknown token: {c}")
+                    )
+                };
+            }
+        })
     }
 
-    fn consume_ident(&mut self) -> Token {
+    fn consume_ident_or_keyword(&mut self) -> Token {
         let start = self.index;
 
         while let Some(c) = self.next(1) {
@@ -179,26 +180,23 @@ impl Lexer {
             self.advance();
         }
 
-        let ident: String = self.source[start..=self.index].iter().collect();
+        let raw: String = self.source[start..=self.index].iter().collect();
 
-        match ident.as_str() {
-            "proc" => Token::new(TokenKind::Proc, TokenValue::None),
-            "if" => Token::new(TokenKind::If, TokenValue::None),
-            "then" => Token::new(TokenKind::Then, TokenValue::None),
-            "elif" => Token::new(TokenKind::Elif, TokenValue::None),
-            "else" => Token::new(TokenKind::Else, TokenValue::None),
-            "true" => Token::new(TokenKind::Literal, TokenValue::Literal(Lit::Bool(true))),
-            "false" => Token::new(
-                TokenKind::Literal,
-                TokenValue::Literal(Lit::Bool(false)),
-            ),
-            "pub" => Token::new(TokenKind::Pub, TokenValue::None),
-            "use" => Token::new(TokenKind::Use, TokenValue::None),
-            "Bool" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Bool)),
-            "Float" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Float)),
-            "Int" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Int)),
-            "String" => Token::new(TokenKind::Ty, TokenValue::Ty(Ty::Str)),
-            _ => Token::new(TokenKind::Ident, TokenValue::Ident(ident)),
+        match raw.as_str() {
+            "impure" => Token::Impure,
+            "if" => Token::If,
+            "then" => Token::Then,
+            "elif" => Token::Elif,
+            "else" => Token::Else,
+            "true" => Token::Lit(Lit::Bool(true)),
+            "false" => Token::Lit(Lit::Bool(false)),
+            "pub" => Token::Pub,
+            "use" => Token::Use,
+            "Bool" => Token::Ty(Ty::Bool),
+            "Float" => Token::Ty(Ty::Float),
+            "Int" => Token::Ty(Ty::Int),
+            "String" => Token::Ty(Ty::Str),
+            _ => Token::Ident(raw),
         }
     }
 
@@ -224,14 +222,11 @@ impl Lexer {
 
                     let number = self.source[start..=self.index].iter().collect::<String>();
 
-                    return Ok(Token::new(
-                        TokenKind::Literal,
-                        TokenValue::Literal(Lit::Float(
-                            number
-                                .parse()
-                                .map_err(|_| Error::new(ErrorKind::NotANumber, self.loc()))?,
-                        )),
-                    ));
+                    return Ok(Token::Lit(Lit::Float(
+                        number
+                            .parse()
+                            .map_err(|_| error!(ErrorKind::NotANumber, self.loc()))?,
+                    )));
                 }
                 _ => (),
             }
@@ -239,14 +234,11 @@ impl Lexer {
 
         let number = self.source[start..=self.index].iter().collect::<String>();
 
-        Ok(Token::new(
-            TokenKind::Literal,
-            TokenValue::Literal(Lit::Int(
-                number
-                    .parse()
-                    .map_err(|_| Error::new(ErrorKind::NotANumber, self.loc()))?,
-            )),
-        ))
+        Ok(Token::Lit(Lit::Int(
+            number
+                .parse()
+                .map_err(|_| error!(ErrorKind::NotANumber, self.loc()))?,
+        )))
     }
 
     fn consume_string(&mut self) -> Result<Token> {
@@ -254,12 +246,9 @@ impl Lexer {
         while let Some(c) = self.next(1) {
             self.advance();
             if c == '"' {
-                return Ok(Token::new(
-                    TokenKind::Literal,
-                    TokenValue::Literal(Lit::Str(
-                        self.source[start..self.index].iter().collect(),
-                    )),
-                ));
+                return Ok(Token::Lit(Lit::Str(
+                    self.source[start..self.index].iter().collect(),
+                )));
             }
         }
         err!(

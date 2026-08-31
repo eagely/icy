@@ -1,4 +1,4 @@
-proc main {
+impure {
     add x y = x + y;
     add 1 2;
     println (add "hello" "world");

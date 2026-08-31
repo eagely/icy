@@ -9,3 +9,7 @@ license-file.workspace = true
 
 [lib]
 crate-type = ["staticlib"]
+
+[dependencies]
+num-bigint = "0.5.1"
+num-traits = "0.2.19"

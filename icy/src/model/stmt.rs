@@ -1,5 +1,4 @@
-use super::{Expr, Located};
-use crate::model::{Clause, Ty};
+use crate::model::{Clause, Expr, Located, Ty};
 use std::{path::Path, rc::Rc};
 
 #[derive(Debug)]
@@ -15,8 +14,7 @@ pub enum Stmt {
     Expr {
         expr: Located<Expr>,
     },
-    Procedure {
-        name: Located<String>,
+    Impure {
         stmts: Vec<Located<Self>>,
     },
     Use {

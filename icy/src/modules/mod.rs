@@ -1,39 +1,76 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{canonicalize, read_to_string},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
+use inkwell::context::Context;
+
 use crate::{
-    checker::{Checker, InferCtx, Scheme, TyEnv},
-    diagnostics::{Error, ErrorKind, Result},
-    err,
-    interpreter::{Env, Interpreter},
-    lexer::Lexer,
-    model::{Loc, Stmt, Value},
-    parser::Parser,
+    checker::{self, Scheme},
+    codegen::{Codegen, emit::compile_to_executable},
+    diagnostics::{ErrorKind, Result},
+    err, error,
+    lexer::{self},
+    model::{Loc, Located, Stmt, typed_stmt::TypedStmt},
+    monomorphizer,
+    parser::{self},
 };
 
 pub struct Modules {
-    runtime_exports: HashMap<Rc<Path>, Rc<HashMap<String, Value>>>,
     ty_exports: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
+    name_exports: HashMap<Rc<Path>, Rc<HashMap<String, String>>>,
     in_progress: HashSet<Rc<Path>>,
+    compiled: HashSet<Rc<Path>>,
+    program: Vec<Located<TypedStmt>>,
 }
 
 #[derive(Debug)]
 pub struct ModuleResult {
-    runtime_exports: Rc<HashMap<String, Value>>,
     ty_exports: Rc<HashMap<String, Scheme>>,
 }
 
 impl Modules {
     pub fn new() -> Self {
         Self {
-            runtime_exports: HashMap::new(),
             ty_exports: HashMap::new(),
+            name_exports: HashMap::new(),
             in_progress: HashSet::new(),
+            compiled: HashSet::new(),
+            program: Vec::new(),
         }
+    }
+
+    pub fn compile(mut self, entry: Rc<Path>, out_dir: &Path) -> Result<PathBuf> {
+        self.load(entry.clone(), Rc::new(Loc { row: 0, col: 0 }))?;
+
+        let program = monomorphizer::monomorphize(self.program);
+
+        let llvm_ctx = Context::create();
+        let mut cg = Codegen::new(&llvm_ctx, "icy_module");
+        cg.codegen(&program)?;
+        let module = cg.finish()?;
+
+        module.verify().map_err(|e| {
+            error!(
+                ErrorKind::BuilderError,
+                Rc::new(Loc { row: 0, col: 0 }),
+                format!("LLVM module invalid: {e}")
+            )
+        })?;
+
+        std::fs::create_dir_all(out_dir).map_err(|e| {
+            error!(
+                ErrorKind::IoError,
+                Rc::new(Loc { row: 0, col: 0 }),
+                format!("Could not create output directory: {e}")
+            )
+        })?;
+        let out_path = out_dir.join(entry.file_stem().unwrap_or_default());
+        compile_to_executable(&module, &out_path)
+            .map_err(|e| error!(ErrorKind::BuilderError, Rc::new(Loc { row: 0, col: 0 }), e))?;
+        Ok(out_path)
     }
 
     fn resolve(base: &Path, path: &Path, loc: Rc<Loc>) -> Result<Rc<Path>> {
@@ -55,7 +92,7 @@ impl Modules {
 
     pub fn load(&mut self, path: Rc<Path>, loc: Rc<Loc>) -> Result<ModuleResult> {
         let cwd = std::env::current_dir().map_err(|e| {
-            Error::with_help(
+            error!(
                 ErrorKind::ModuleReadError,
                 loc.clone(),
                 format!("Could not determine current directory: {e}"),
@@ -67,11 +104,8 @@ impl Modules {
     }
 
     fn load_canonical(&mut self, path: Rc<Path>, loc: Rc<Loc>) -> Result<ModuleResult> {
-        if let (Some(runtime_exports), Some(ty_exports)) =
-            (self.runtime_exports.get(&path), self.ty_exports.get(&path))
-        {
+        if let Some(ty_exports) = self.ty_exports.get(&path) {
             return Ok(ModuleResult {
-                runtime_exports: runtime_exports.clone(),
                 ty_exports: ty_exports.clone(),
             });
         }
@@ -85,7 +119,7 @@ impl Modules {
         }
 
         let source = read_to_string(&path).map_err(|_| {
-            Error::with_help(
+            error!(
                 ErrorKind::ModuleReadError,
                 loc,
                 format!("Could not read file: {path:?}"),
@@ -95,14 +129,11 @@ impl Modules {
         let base: &Path = path
             .parent()
             .expect("successfully-read file path always has a parent directory");
-        let mut lexer = Lexer::new();
-        let tokens = lexer.lex(&source)?;
-        let mut parser = Parser::new();
-        let mut ast = parser.parse(tokens)?;
+        let tokens = lexer::lex(&source)?;
+        let mut stmts = parser::parse(tokens)?;
 
-        let mut runtime_deps = HashMap::new();
         let mut ty_deps = HashMap::new();
-        for stmt in &mut ast {
+        for stmt in &mut stmts {
             if let Stmt::Use {
                 path,
                 name: _,
@@ -111,36 +142,23 @@ impl Modules {
             {
                 let canon = Self::resolve(&base, &path.node, path.loc.clone())?;
                 let dep = self.load_canonical(canon.clone(), path.loc.clone())?;
-                runtime_deps.insert(canon.clone(), dep.runtime_exports);
                 ty_deps.insert(canon.clone(), dep.ty_exports);
                 path.node = canon;
             }
         }
 
-        let mut ctx = InferCtx::new();
-        let mut checker = Checker::new(TyEnv::root(&mut ctx), ctx, ty_deps);
-        let result = checker.check(ast);
+        let result = checker::check(stmts, ty_deps);
+        dbg!(&result.stmts);
         for w in &result.warnings {
             println!("{w}");
         }
         let ast = result.stmts?;
         let ty_exports = Rc::new(result.exports);
 
-        let env = Env::root();
-        let mut interpreter = Interpreter::new(env.clone(), runtime_deps);
-        let result = interpreter.interpret(ast)?;
-        for w in &result.warnings {
-            println!("{w}");
-        }
-        let runtime_exports = Rc::new(result.exports);
-
         self.in_progress.remove(&path);
-        self.runtime_exports
-            .insert(path.clone(), runtime_exports.clone());
-        self.ty_exports.insert(path, ty_exports.clone());
-        Ok(ModuleResult {
-            runtime_exports,
-            ty_exports,
-        })
+        if self.compiled.insert(path) {
+            self.program.extend(ast);
+        }
+        Ok(ModuleResult { ty_exports })
     }
 }

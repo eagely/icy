@@ -1,4 +1,4 @@
-proc main {
+impure {
     println "hello from icy";
 
     assertEquals x y = if x == y then "" else println "assertion failed";

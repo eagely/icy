@@ -5,17 +5,33 @@ use std::{
 };
 
 #[macro_export]
-macro_rules! err {
+macro_rules! error {
     ($kind:expr, $loc:expr $(,)?) => {
-        Err($crate::diagnostics::Error::new($kind, $loc))
+        $crate::diagnostics::Error {
+            kind: $kind,
+            loc: Some($loc),
+            help: None,
+        }
     };
     ($kind:expr, $loc:expr, $help:expr $(,)?) => {
-        Err($crate::diagnostics::Error::with_help($kind, $loc, $help))
+        $crate::diagnostics::Error {
+            kind: $kind,
+            loc: Some($loc),
+            help: Some(::std::convert::Into::into($help)),
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! err {
+    ($($args:tt)*) => {
+        Err($crate::error!($($args)*))
     };
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ErrorKind {
+    BuilderError,
     CircularImport,
     DisallowedImpureCall,
     DivisionByZero,
@@ -27,7 +43,8 @@ pub enum ErrorKind {
     InvalidIdentifier,
     InvalidToken,
     IoError,
-    MissingIdentifier,
+    ExpectedIdentifier,
+    MissingRuntimeFunction,
     ModuleNotFound,
     ModuleReadError,
     NonExhaustiveMatch,
@@ -38,6 +55,7 @@ pub enum ErrorKind {
     StrayVisibilityModifier,
     TypeMismatch,
     UnexpectedEndOfFile,
+    UnexpectedVoidReturn,
     UnknownToken,
     UnsupportedExpr,
     UnterminatedStatement,
@@ -54,6 +72,7 @@ pub struct Error {
 impl Display for ErrorKind {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let message = match self {
+            Self::BuilderError => "Builder error",
             Self::CircularImport => "Circular import",
             Self::DisallowedImpureCall => "Disallowed impure call",
             Self::DivisionByZero => "Division by zero",
@@ -65,7 +84,8 @@ impl Display for ErrorKind {
             Self::InvalidIdentifier => "Invalid identifier",
             Self::InvalidToken => "Invalid token",
             Self::IoError => "IO Error",
-            Self::MissingIdentifier => "Missing identifier",
+            Self::ExpectedIdentifier => "Expected identifier",
+            Self::MissingRuntimeFunction => "Missing runtime function",
             Self::ModuleNotFound => "Module not found",
             Self::ModuleReadError => "Module read error",
             Self::NonExhaustiveMatch => "Non exhaustive match",
@@ -76,6 +96,7 @@ impl Display for ErrorKind {
             Self::StrayVisibilityModifier => "Stray visibility modifier",
             Self::TypeMismatch => "Mismatched types",
             Self::UnexpectedEndOfFile => "Unexpected end of file",
+            Self::UnexpectedVoidReturn => "Unexpected void return",
             Self::UnknownToken => "UnknownToken",
             Self::UnsupportedExpr => "Unsupported expression",
             Self::UnterminatedString => "Unterminated string",
@@ -96,24 +117,6 @@ impl Display for Error {
             write!(f, "{} {}\nHelp: {}", self.kind, loc_str, help)
         } else {
             write!(f, "{} {}", self.kind, loc_str)
-        }
-    }
-}
-
-impl Error {
-    pub const fn new(kind: ErrorKind, loc: Rc<Loc>) -> Self {
-        Self {
-            kind,
-            loc: Some(loc),
-            help: None,
-        }
-    }
-
-    pub fn with_help(kind: ErrorKind, loc: Rc<Loc>, help: impl Into<String>) -> Self {
-        Self {
-            kind,
-            loc: Some(loc),
-            help: Some(help.into()),
         }
     }
 }

@@ -1,9 +1,11 @@
-use super::Ty;
-use crate::{checker::Constraint, model::Located};
+use crate::{
+    checker::Constraint,
+    model::{Located, Ty, ty::TyVar},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scheme {
-    pub vars: Vec<usize>,
+    pub vars: Vec<TyVar>,
     pub constraints: Vec<Located<Constraint>>,
     pub ty: Ty,
 }

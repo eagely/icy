@@ -1,14 +1,16 @@
 pub mod builtins;
+
 pub mod env;
 
 pub use env::Env;
 
 use crate::{
-    diagnostics::{Error, ErrorKind, Result, Warning},
-    err,
+    diagnostics::{ErrorKind, Result, Warning},
+    err, error,
     model::{
-        Lit, Located, Pat, Token, TokenKind, TokenValue, TypedClause, TypedExpr, TypedExprKind,
+        Lit, Located, Pat, TypedClause, TypedExpr, TypedExprKind, UnaryOp,
         Value::{self},
+        ops::BinOp,
         typed_stmt::TypedStmt,
         value::ThunkState,
     },
@@ -16,7 +18,6 @@ use crate::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    convert::TryInto,
     mem::take,
     path::Path,
     rc::Rc,
@@ -60,7 +61,11 @@ impl Interpreter {
 
     fn execute(&mut self, stmt: Located<TypedStmt>) -> Result<()> {
         match stmt.node {
-            TypedStmt::FunctionDefinition { name, clauses } => {
+            TypedStmt::FunctionDefinition {
+                name,
+                clauses,
+                ty: _,
+            } => {
                 let env = Env::child_of(self.env.clone());
                 self.env.borrow_mut().set(
                     name.node,
@@ -76,7 +81,7 @@ impl Interpreter {
                 self.evaluate(expr)?;
                 Ok(())
             }
-            TypedStmt::Procedure { name: _, stmts } => {
+            TypedStmt::Impure { stmts } => {
                 let old_env = self.env.clone();
                 let function_env = Env::child_of(self.env.clone());
 
@@ -90,7 +95,7 @@ impl Interpreter {
             }
             TypedStmt::Use { path, name, public } => {
                 let exports = self.deps.get(&path.node).cloned().ok_or_else(|| {
-                    Error::with_help(
+                    error!(
                         ErrorKind::ModuleNotFound,
                         path.loc,
                         format!("Internal error: module {:?} not found in deps", path.node),
@@ -151,10 +156,20 @@ impl Interpreter {
             Pat::Lit { value: lit } => {
                 let forced = self.force(value)?;
                 Ok(match (lit, &forced) {
-                    (Lit::Bool(a), Value::Literal(Lit::Bool(b))) => a == b,
-                    (Lit::Float(a), Value::Literal(Lit::Float(b))) => a == b,
-                    (Lit::Int(a), Value::Literal(Lit::Int(b))) => a == b,
-                    (Lit::Str(a), Value::Literal(Lit::Str(b))) => a == b,
+                    (
+                        Lit::Bool(a),
+                        Value::Lit {
+                            value: Lit::Bool(b),
+                        },
+                    ) => a == b,
+                    (
+                        Lit::Float(a),
+                        Value::Lit {
+                            value: Lit::Float(b),
+                        },
+                    ) => a == b,
+                    (Lit::Int(a), Value::Lit { value: Lit::Int(b) }) => a == b,
+                    (Lit::Str(a), Value::Lit { value: Lit::Str(b) }) => a == b,
                     _ => false,
                 })
             }
@@ -195,13 +210,13 @@ impl Interpreter {
                 function,
                 arg: argument,
             } => self.evaluate_call(*function, *argument),
-            TypedExprKind::Ident { token } => self.evaluate_ident(token),
+            TypedExprKind::Ident { name: token } => self.evaluate_ident(token),
             TypedExprKind::If {
                 branches,
                 otherwise,
             } => self.evaluate_if(branches, *otherwise),
             TypedExprKind::Lambda { pattern, body } => self.evaluate_lambda(pattern, *body),
-            TypedExprKind::Literal { token } => (&token).try_into(),
+            TypedExprKind::Lit { value } => Ok(Value::Lit { value: value.node }),
             TypedExprKind::List { elements } => self.evaluate_list(elements),
             TypedExprKind::Member { receiver, field } => self.evaluate_member(*receiver, field),
         }
@@ -209,186 +224,204 @@ impl Interpreter {
 
     fn evaluate_unary(
         &mut self,
-        operator: Located<Token>,
+        operator: Located<UnaryOp>,
         expr: Located<TypedExpr>,
     ) -> Result<Value> {
-        match operator.node.kind {
-            TokenKind::Bang => {
-                let value = self.evaluate(expr)?;
-                match self.force(value)? {
-                    Value::Literal(Lit::Bool(b)) => Ok(Value::Literal(Lit::Bool(!b))),
-                    _ => err!(
-                        ErrorKind::InvalidArguments,
-                        operator.loc,
-                        "Invalid type for logical NOT",
-                    ),
-                }
-            }
-            TokenKind::Minus => {
-                let value = self.evaluate(expr)?;
-                match self.force(value)? {
-                    Value::Literal(Lit::Int(i)) => Ok(Value::Literal(Lit::Int(-i))),
-                    _ => err!(
-                        ErrorKind::InvalidArguments,
-                        operator.loc,
-                        "Invalid type for negation",
-                    ),
-                }
-            }
-            _ => err!(
-                ErrorKind::UnsupportedExpr,
-                operator.loc.clone(),
-                format!("Unsupported operator: {:?}", operator.node.kind),
-            ),
+        let value = self.evaluate(expr)?;
+        let value = self.force(value)?;
+        match operator.node {
+            UnaryOp::Not => match value {
+                Value::Lit {
+                    value: Lit::Bool(b),
+                } => Ok(Value::Lit {
+                    value: Lit::Bool(!b),
+                }),
+                _ => unreachable!(),
+            },
+            UnaryOp::Neg => match value {
+                Value::Lit { value: Lit::Int(i) } => Ok(Value::Lit {
+                    value: Lit::Int(-i),
+                }),
+                _ => unreachable!(),
+            },
         }
     }
 
     fn evaluate_binary(
         &mut self,
         left: Located<TypedExpr>,
-        operator: Located<Token>,
+        operator: Located<BinOp>,
         right: Located<TypedExpr>,
     ) -> Result<Value> {
-        let left_value = self.evaluate(left)?;
-        let right_value = self.evaluate(right)?;
-        let left_forced = self.force(left_value)?;
-        let right_forced = self.force(right_value)?;
+        let l = self.evaluate(left)?;
+        let l = self.force(l)?;
+        let r = self.evaluate(right)?;
+        let r = self.force(r)?;
+        let loc = operator.loc;
 
-        match (operator.node.kind, left_forced, right_forced) {
-            (TokenKind::Plus, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => l
+        let lit = |v| Value::Lit { value: v };
+
+        match (operator.node, l, r) {
+            (BinOp::Add, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => l
                 .checked_add(r)
                 .map(Lit::Int)
-                .map(Value::Literal)
-                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
-            (TokenKind::Plus, Value::Literal(Lit::Str(l)), Value::Literal(Lit::Str(r))) => {
-                Ok(Value::Literal(Lit::Str(l + &r)))
-            }
+                .map(lit)
+                .ok_or_else(|| error!(ErrorKind::Overflow, loc)),
 
-            (TokenKind::Minus, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => l
+            (BinOp::Sub, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => l
                 .checked_sub(r)
                 .map(Lit::Int)
-                .map(Value::Literal)
-                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
+                .map(lit)
+                .ok_or_else(|| error!(ErrorKind::Overflow, loc)),
 
-            (TokenKind::Star, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => l
+            (BinOp::Mul, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => l
                 .checked_mul(r)
                 .map(Lit::Int)
-                .map(Value::Literal)
-                .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone())),
+                .map(lit)
+                .ok_or_else(|| error!(ErrorKind::Overflow, loc)),
 
-            (TokenKind::StarStar, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+            (BinOp::Pow, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
                 let exp = match u32::try_from(r) {
                     Ok(exp) => exp,
-                    Err(_) if (0..=1).contains(&l) => return Ok(Value::Literal(Lit::Int(l))),
+                    Err(_) if (0..=1).contains(&l) => return Ok(lit(Lit::Int(l))),
+                    Err(_) if r > 0 => return err!(ErrorKind::Overflow, loc, "Exponent too large"),
                     Err(_) => {
-                        return if r > 0 {
-                            err!(ErrorKind::Overflow, operator.loc, "Exponent too large")
-                        } else {
-                            err!(
-                                ErrorKind::InvalidArguments,
-                                operator.loc,
-                                "Exponent must be non-negative"
-                            )
-                        };
+                        return err!(
+                            ErrorKind::InvalidArguments,
+                            loc,
+                            "Exponent must be non-negative"
+                        );
                     }
                 };
                 l.checked_pow(exp)
                     .map(Lit::Int)
-                    .map(Value::Literal)
-                    .ok_or_else(|| Error::new(ErrorKind::Overflow, operator.loc.clone()))
+                    .map(lit)
+                    .ok_or_else(|| error!(ErrorKind::Overflow, loc))
             }
 
-            (TokenKind::Slash, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+            (BinOp::Div, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
                 if r == 0 {
-                    err!(ErrorKind::DivisionByZero, operator.loc)
+                    err!(ErrorKind::DivisionByZero, loc)
                 } else {
-                    Ok(Value::Literal(Lit::Int(l / r)))
+                    Ok(lit(Lit::Int(l / r)))
                 }
             }
 
-            (TokenKind::Percent, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
+            (BinOp::Mod, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
                 if r == 0 {
-                    err!(ErrorKind::DivisionByZero, operator.loc)
+                    err!(ErrorKind::DivisionByZero, loc)
                 } else {
-                    Ok(Value::Literal(Lit::Int(l % r)))
+                    Ok(lit(Lit::Int(l % r)))
                 }
             }
 
-            (TokenKind::Ampersand, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Int(l & r)))
-            }
-            (TokenKind::Ampersand, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(l & r)))
-            }
-
-            (TokenKind::Pipe, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Int(l | r)))
-            }
-            (TokenKind::Pipe, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(l | r)))
-            }
-
-            (TokenKind::Caret, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Int(l ^ r)))
-            }
-            (TokenKind::Caret, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(l ^ r)))
-            }
-
-            (TokenKind::BangEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Bool(l != r)))
-            }
-            (TokenKind::BangEqual, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(l != r)))
-            }
-            (TokenKind::BangEqual, Value::Literal(Lit::Str(l)), Value::Literal(Lit::Str(r))) => {
-                Ok(Value::Literal(Lit::Bool(l != r)))
-            }
-
-            (TokenKind::EqualEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Bool(l == r)))
-            }
-            (TokenKind::EqualEqual, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(l == r)))
-            }
-            (TokenKind::EqualEqual, Value::Literal(Lit::Str(l)), Value::Literal(Lit::Str(r))) => {
-                Ok(Value::Literal(Lit::Bool(l == r)))
-            }
-
-            (TokenKind::Greater, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Bool(l > r)))
-            }
-            (TokenKind::Greater, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(l && !r)))
-            }
-
-            (TokenKind::GreaterEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Bool(l >= r)))
+            (BinOp::And, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
+                Ok(lit(Lit::Int(l & r)))
             }
             (
-                TokenKind::GreaterEqual,
-                Value::Literal(Lit::Bool(l)),
-                Value::Literal(Lit::Bool(r)),
-            ) => Ok(Value::Literal(Lit::Bool(l >= r))),
+                BinOp::And,
+                Value::Lit {
+                    value: Lit::Bool(l),
+                },
+                Value::Lit {
+                    value: Lit::Bool(r),
+                },
+            ) => Ok(lit(Lit::Bool(l & r))),
 
-            (TokenKind::Less, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Bool(l < r)))
+            (BinOp::Or, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
+                Ok(lit(Lit::Int(l | r)))
             }
-            (TokenKind::Less, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(!l & r)))
+            (
+                BinOp::Or,
+                Value::Lit {
+                    value: Lit::Bool(l),
+                },
+                Value::Lit {
+                    value: Lit::Bool(r),
+                },
+            ) => Ok(lit(Lit::Bool(l | r))),
+
+            (BinOp::Xor, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
+                Ok(lit(Lit::Int(l ^ r)))
+            }
+            (
+                BinOp::Xor,
+                Value::Lit {
+                    value: Lit::Bool(l),
+                },
+                Value::Lit {
+                    value: Lit::Bool(r),
+                },
+            ) => Ok(lit(Lit::Bool(l ^ r))),
+
+            (BinOp::Eq, Value::Lit { value: a }, Value::Lit { value: b }) => {
+                Ok(lit(Lit::Bool(a == b)))
             }
 
-            (TokenKind::LessEqual, Value::Literal(Lit::Int(l)), Value::Literal(Lit::Int(r))) => {
-                Ok(Value::Literal(Lit::Bool(l <= r)))
+            (BinOp::Ne, Value::Lit { value: a }, Value::Lit { value: b }) => {
+                Ok(lit(Lit::Bool(a != b)))
             }
-            (TokenKind::LessEqual, Value::Literal(Lit::Bool(l)), Value::Literal(Lit::Bool(r))) => {
-                Ok(Value::Literal(Lit::Bool(l <= r)))
+
+            (BinOp::Gt, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
+                Ok(lit(Lit::Bool(l > r)))
+            }
+            (
+                BinOp::Gt,
+                Value::Lit {
+                    value: Lit::Bool(l),
+                },
+                Value::Lit {
+                    value: Lit::Bool(r),
+                },
+            ) => Ok(lit(Lit::Bool(l && !r))),
+
+            (BinOp::Ge, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
+                Ok(lit(Lit::Bool(l >= r)))
+            }
+            (
+                BinOp::Ge,
+                Value::Lit {
+                    value: Lit::Bool(l),
+                },
+                Value::Lit {
+                    value: Lit::Bool(r),
+                },
+            ) => Ok(lit(Lit::Bool(l >= r))),
+
+            (BinOp::Lt, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
+                Ok(lit(Lit::Bool(l < r)))
+            }
+            (
+                BinOp::Lt,
+                Value::Lit {
+                    value: Lit::Bool(l),
+                },
+                Value::Lit {
+                    value: Lit::Bool(r),
+                },
+            ) => Ok(lit(Lit::Bool(!l & r))),
+
+            (BinOp::Le, Value::Lit { value: Lit::Int(l) }, Value::Lit { value: Lit::Int(r) }) => {
+                Ok(lit(Lit::Bool(l <= r)))
+            }
+            (
+                BinOp::Le,
+                Value::Lit {
+                    value: Lit::Bool(l),
+                },
+                Value::Lit {
+                    value: Lit::Bool(r),
+                },
+            ) => Ok(lit(Lit::Bool(l <= r))),
+
+            (BinOp::Add, Value::Lit { value: Lit::Str(l) }, Value::Lit { value: Lit::Str(r) }) => {
+                Ok(lit(Lit::Str(l + &r)))
             }
 
             (op, left, right) => err!(
                 ErrorKind::InvalidArguments,
-                operator.loc,
-                format!("{:?} and {:?} have invalid types for {:?}", left, right, op),
+                loc,
+                format!("{left:?} and {right:?} have invalid types for {op:?}"),
             ),
         }
     }
@@ -450,18 +483,13 @@ impl Interpreter {
         }
     }
 
-    fn evaluate_ident(&mut self, token: Located<Token>) -> Result<Value> {
-        match &token.node.value {
-            TokenValue::Ident(name) => {
-                let value = self.env.borrow().get(name, &token.loc)?;
+    fn evaluate_ident(&mut self, name: Located<String>) -> Result<Value> {
+        let value = self.env.borrow().get(&name.node, &name.loc)?;
 
-                if let Value::BuiltinAction { effect } = value {
-                    return effect.call(token.loc.clone());
-                }
-                self.force(value)
-            }
-            _ => err!(ErrorKind::UnsupportedExpr, token.loc.clone()),
+        if let Value::BuiltinAction { effect } = value {
+            return effect.call(name.loc.clone());
         }
+        self.force(value)
     }
 
     fn evaluate_if(
@@ -471,7 +499,12 @@ impl Interpreter {
     ) -> Result<Value> {
         for (condition, expr) in branches {
             let value = self.evaluate(condition)?;
-            if matches!(self.force(value)?, Value::Literal(Lit::Bool(true))) {
+            if matches!(
+                self.force(value)?,
+                Value::Lit {
+                    value: Lit::Bool(true)
+                }
+            ) {
                 return self.evaluate(expr);
             }
         }
@@ -511,7 +544,7 @@ impl Interpreter {
         let loc = receiver.loc.clone();
         match *Box::new(self.evaluate(receiver)?) {
             Value::Module { path, exports } => exports.get(&field.node).cloned().ok_or_else(|| {
-                Error::with_help(
+                error!(
                     ErrorKind::ModuleNotFound,
                     loc,
                     format!("No '{}' exported from module {path:?}", field.node),

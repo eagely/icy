@@ -1,5 +1,4 @@
-use super::{Located, TypedExpr};
-use crate::model::typed_clause::TypedClause;
+use crate::model::{Located, Ty, TypedExpr, typed_clause::TypedClause};
 use std::{path::Path, rc::Rc};
 
 #[derive(Debug)]
@@ -7,12 +6,12 @@ pub enum TypedStmt {
     FunctionDefinition {
         name: Located<String>,
         clauses: Vec<TypedClause>,
+        ty: Ty,
     },
     Expr {
         expr: Located<TypedExpr>,
     },
-    Procedure {
-        name: Located<String>,
+    Impure {
         stmts: Vec<Located<Self>>,
     },
     Use {

@@ -1,7 +1,8 @@
 use crate::{
     diagnostics::{Error, ErrorKind, Result},
+    error,
     interpreter::builtins::{BuiltinAction, BuiltinFunction},
-    model::{Loc, Value},
+    model::{Loc, Located, Value},
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -45,7 +46,7 @@ impl Env {
         } else if let Some(parent) = &self.parent {
             parent.borrow().get(key, loc)?
         } else {
-            return Err(Error::new(ErrorKind::InvalidIdentifier, loc.clone()));
+            return Err(error!(ErrorKind::InvalidIdentifier, loc.clone()));
         };
 
         Ok(value)

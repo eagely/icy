@@ -1,4 +1,4 @@
-proc main {
+impure {
     println "lhs:";
     lhs = readln;
     println "rhs:";

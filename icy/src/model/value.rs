@@ -1,12 +1,9 @@
-use super::Located;
 use crate::{
-    diagnostics::{ErrorKind, Result},
-    err,
     interpreter::{
         builtins::{BuiltinAction, BuiltinFunction},
         env::Env,
     },
-    model::{Lit, Token, TokenValue, TypedClause, TypedExpr},
+    model::{Lit, Located, TypedClause, TypedExpr},
 };
 use std::{
     cell::RefCell,
@@ -18,8 +15,10 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub enum Value {
-    Literal(Lit),
     None,
+    Lit {
+        value: Lit,
+    },
     Function {
         clauses: Rc<Vec<TypedClause>>,
         args: Vec<Value>,
@@ -54,25 +53,10 @@ pub enum ThunkState {
     },
 }
 
-impl TryFrom<&Located<Token>> for Value {
-    type Error = crate::diagnostics::Error;
-    fn try_from(value: &Located<Token>) -> Result<Self> {
-        match &value.node.value {
-            TokenValue::Literal(literal) => Ok(Self::Literal(literal.clone())),
-            TokenValue::None => Ok(Self::None),
-            _ => err!(
-                ErrorKind::InvalidToken,
-                value.loc.clone(),
-                "Token could not be converted into a value.",
-            ),
-        }
-    }
-}
-
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Literal(literal) => write!(f, "{literal:?}"),
+            Self::Lit { value } => write!(f, "{value:?}"),
             Self::None => write!(f, "None"),
             Self::Function { clauses, .. } => {
                 write!(f, "Function<{:?}>", clauses)

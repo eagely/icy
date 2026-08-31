@@ -1,60 +1,27 @@
 # Icy Programming Language
 
-Icy is a purely functional, interpreted programming language designed to minimize unnecessary syntax.
-Not all features are fully implemented yet, but they are planned for the 1.0 release.
+Icy is a purely function, statically typed programming language built in Rust which compiles to LLVM.
 
----
-
-## Comments
-
-Icy follows **Haskell-style comments**:
-
-```hs
--- Single-line comment
-
-{-
-    Multi-line comment
--}
-
-{-
-    -- Nested comment
--}
-
-{-
-    {-
-        Nested multi-line comment
-    -}
--}
-```
-
----
+Icy's design philosophy is reducing unnecessary clutter (like curly braces, parentheses, `::`, etc.) while keeping everything readable.
 
 ## Functions
 
-- **Function declarations are optional.**  
-  - You can declare a function with a name and type signature.  
-  - Or you can skip the declaration entirely and just write the function body.  
-- Type signatures themselves are optional; Icy can infer types automatically.  
-- Functions are applied **left-associatively**.  
-- Parentheses are **optional**, used only for precedence.  
-- Functions are **lazily evaluated** and support **partial application**.
+- Since Icy is an ML-adjacent functional programming languages, functions will be familiar to people coming from those languages:
+- Application can be done either by juxtaposition or by `.` member access
+- Partial application and lazy evaluation work as expected
 
-### Examples
-
+### Hello World
 ```hs
--- Function with optional declaration and type signature
-sum3 int int int int
-sum3 a b c = a + b + c
-
--- Direct function definition, types are inferred
-sub a b = a - b
-
--- Partial application
-foo x y z = x + y + z
-bar y = foo 1 (y * 2)
-bar 3 4 -- outputs 11
+print "Hello World"
 ```
 
+### isPrime
+```hs
+isPrime : Int Int; -- Optional declaration, the type of this function could have been inferred by the type checker instead
+    | 2..3 = true
+    | -inf..1 = false -- -inf..1 is possible because ranges are lazy
+    | n = all (2..(isqrt n), f -> n % f != 0)
+```
 ---
 
 ## Variables

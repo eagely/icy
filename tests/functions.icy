@@ -1,8 +1,10 @@
 use prelude;
 
+churchTrue : Int Int Int;
 churchTrue f s = f;
 churchTrue 2 1;
 
+churchFalse : Int Int Int;
 churchFalse f s = s;
 churchFalse 1 2;
 

@@ -19,9 +19,20 @@
         buildInputs = [
           llvm.llvm
           llvm.llvm.dev
+          pkgs.libffi
+          pkgs.libxml2
+          pkgs.stdenv.cc.cc.lib
+          pkgs.zlib
         ];
 
         LLVM_SYS_221_PREFIX = "${llvm.llvm.dev}";
+        LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+          pkgs.libffi
+          pkgs.libxml2
+          pkgs.llvmPackages_22.llvm.lib
+          pkgs.stdenv.cc.cc.lib
+          pkgs.zlib
+        ];
       };
     });
 }

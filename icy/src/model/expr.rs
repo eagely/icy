@@ -1,15 +1,14 @@
-use super::{Located, Token};
-use crate::model::Pat;
+use crate::model::{Lit, Located, Pat, UnaryOp, ops::BinOp};
 
 #[derive(Clone, Debug)]
 pub enum Expr {
     Unary {
-        op: Located<Token>,
+        op: Located<UnaryOp>,
         expr: Box<Located<Self>>,
     },
     Binary {
         left: Box<Located<Self>>,
-        op: Located<Token>,
+        op: Located<BinOp>,
         right: Box<Located<Self>>,
     },
     Call {
@@ -17,7 +16,7 @@ pub enum Expr {
         arg: Box<Located<Self>>,
     },
     Ident {
-        token: Located<Token>,
+        name: Located<String>,
     },
     If {
         branches: Vec<(Located<Self>, Located<Self>)>,
@@ -31,7 +30,7 @@ pub enum Expr {
         elements: Vec<Located<Self>>,
     },
     Literal {
-        token: Located<Token>,
+        value: Located<Lit>,
     },
     Member {
         receiver: Box<Located<Self>>,

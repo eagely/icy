@@ -1,5 +1,4 @@
-use super::{Located, Token};
-use crate::model::{Pat, Ty};
+use crate::model::{Lit, Located, Pat, Ty, UnaryOp, ops::BinOp};
 
 #[derive(Clone, Debug)]
 pub struct TypedExpr {
@@ -10,12 +9,12 @@ pub struct TypedExpr {
 #[derive(Clone, Debug)]
 pub enum TypedExprKind {
     Unary {
-        op: Located<Token>,
+        op: Located<UnaryOp>,
         expr: Box<Located<TypedExpr>>,
     },
     Binary {
         left: Box<Located<TypedExpr>>,
-        op: Located<Token>,
+        op: Located<BinOp>,
         right: Box<Located<TypedExpr>>,
     },
     Call {
@@ -23,7 +22,7 @@ pub enum TypedExprKind {
         arg: Box<Located<TypedExpr>>,
     },
     Ident {
-        token: Located<Token>,
+        name: Located<String>,
     },
     If {
         branches: Vec<(Located<TypedExpr>, Located<TypedExpr>)>,
@@ -33,8 +32,8 @@ pub enum TypedExprKind {
         pattern: Located<Pat>,
         body: Box<Located<TypedExpr>>,
     },
-    Literal {
-        token: Located<Token>,
+    Lit {
+        value: Located<Lit>,
     },
     List {
         elements: Vec<Located<TypedExpr>>,

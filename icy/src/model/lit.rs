@@ -2,6 +2,6 @@
 pub enum Lit {
     Bool(bool),
     Float(f64),
-    Int(i128),
+    Int(i64),
     Str(String),
 }

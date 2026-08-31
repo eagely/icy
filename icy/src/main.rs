@@ -1,9 +1,11 @@
 mod checker;
+mod codegen;
 mod diagnostics;
 mod interpreter;
 mod lexer;
 mod model;
 mod modules;
+mod monomorphizer;
 mod parser;
 
 use crate::{model::Loc, modules::Modules};
@@ -33,8 +35,8 @@ fn main() -> ExitCode {
 
 fn run_file(path: &Rc<Path>) -> ExitCode {
     match run(path.clone()) {
-        Ok(()) => {
-            println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully.");
+        Ok(out) => {
+            println!("\x1b[32mSUCCESS\x1b[0m {path:?} compiled to {out:?}.");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -65,7 +67,7 @@ fn test() -> ExitCode {
         };
 
         match run(path.clone()) {
-            Ok(()) => println!("\x1b[32mSUCCESS\x1b[0m {path:?} completed successfully."),
+            Ok(_) => println!("\x1b[32mSUCCESS\x1b[0m {path:?} compiled successfully."),
             Err(e) => {
                 eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}");
                 failed_tests.push(path);
@@ -83,9 +85,17 @@ fn test() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run(path: Rc<Path>) -> Result<()> {
-    let mut modules = Modules::new();
-    modules.load(path, Rc::new(Loc { row: 0, col: 0 }))?;
+fn run(path: Rc<Path>) -> Result<PathBuf> {
+    let modules = Modules::new();
+    let out_dir = Path::new("target/icy-out");
+    std::fs::create_dir_all(out_dir).map_err(|e| {
+        crate::error!(
+            crate::diagnostics::ErrorKind::IoError,
+            Rc::new(Loc { row: 0, col: 0 }),
+            format!("Could not create output directory: {e}")
+        )
+    })?;
+    let out_path = out_dir.join(path.file_stem().unwrap_or_default());
 
-    Ok(())
+    Ok(modules.compile(path, &out_path)?)
 }

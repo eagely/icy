@@ -1,5 +1,6 @@
 use crate::{
-    diagnostics::{Error, ErrorKind::IoError, Result},
+    diagnostics::{ErrorKind::IoError, Result},
+    error,
     model::{Lit, Loc, Value},
 };
 use std::{io::stdin, rc::Rc};
@@ -38,12 +39,14 @@ impl BuiltinAction {
                 let mut line = String::new();
                 stdin()
                     .read_line(&mut line)
-                    .map_err(|_| Error::with_help(IoError, loc, "Failed to read line."))?;
+                    .map_err(|_| error!(IoError, loc, "Failed to read line."))?;
                 line = line.replace("\r\n", "\n");
                 if line.ends_with('\n') {
                     line.pop();
                 }
-                Ok(Value::Literal(Lit::Str(line)))
+                Ok(Value::Lit {
+                    value: Lit::Str(line),
+                })
             }
         }
     }

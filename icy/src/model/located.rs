@@ -1,4 +1,4 @@
-use super::Loc;
+use crate::model::Loc;
 use std::{
     fmt::{Display, Formatter},
     rc::Rc,

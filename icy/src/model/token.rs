@@ -1,55 +1,253 @@
-use super::{Located, TokenKind, TokenValue};
 use crate::{
-    diagnostics::{Error, ErrorKind, Result},
+    diagnostics::{ErrorKind, Result},
     err,
-    model::{Lit, LocatedExt as _},
+    model::{Lit, Located, LocatedExt as _, Ty},
 };
-use std::fmt::{Debug, Display, Formatter};
+use std::fmt::{Display, Formatter};
 
-#[derive(Clone, Debug)]
-pub struct Token {
-    pub kind: TokenKind,
-    pub value: TokenValue,
+#[derive(Clone, Debug, PartialEq)]
+pub enum Token {
+    LeftBrace,
+    RightBrace,
+    LeftBracket,
+    RightBracket,
+    LeftParenthesis,
+    RightParenthesis,
+    Plus,
+    Minus,
+    Star,
+    StarStar,
+    Slash,
+    Percent,
+    Ampersand,
+    Caret,
+    Pipe,
+    Bang,
+    BangEqual,
+    Equal,
+    EqualEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    At,
+    Colon,
+    Comma,
+    Dollar,
+    Dot,
+    Hash,
+    QuestionMark,
+    Semicolon,
+    Underscore,
+    Impure,
+    If,
+    Then,
+    Elif,
+    Else,
+    Pub,
+    Use,
+    Ident(String),
+    Lit(Lit),
+    Ty(Ty),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    LeftBrace,
+    RightBrace,
+    LeftBracket,
+    RightBracket,
+    LeftParenthesis,
+    RightParenthesis,
+    Plus,
+    Minus,
+    Star,
+    StarStar,
+    Slash,
+    Percent,
+    Ampersand,
+    Caret,
+    Pipe,
+    Bang,
+    BangEqual,
+    Equal,
+    EqualEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    At,
+    Colon,
+    Comma,
+    Dollar,
+    Dot,
+    Hash,
+    QuestionMark,
+    Semicolon,
+    Underscore,
+    Impure,
+    If,
+    Then,
+    Elif,
+    Else,
+    Pub,
+    Use,
+    Ident,
+    Literal,
+    Ty,
 }
 
 impl Token {
-    pub const fn new(kind: TokenKind, value: TokenValue) -> Self {
-        Self { kind, value }
-    }
-}
-
-impl Display for Located<Token> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:?}, {:?}, {:?}",
-            self.node.kind, self.node.value, self.loc
-        )
-    }
-}
-
-impl TryFrom<&Located<Token>> for String {
-    type Error = Error;
-
-    fn try_from(value: &Located<Token>) -> Result<Self> {
-        if let TokenValue::Literal(Lit::Str(string)) = &value.node.value {
-            Ok(string.clone())
-        } else {
-            err!(
-                ErrorKind::InvalidToken,
-                value.loc.clone(),
-                format!("This token: '{:?}' was expected to be a string", value.node),
-            )
+    pub const fn kind(&self) -> TokenKind {
+        match self {
+            Self::LeftBrace => TokenKind::LeftBrace,
+            Self::RightBrace => TokenKind::RightBrace,
+            Self::LeftBracket => TokenKind::LeftBracket,
+            Self::RightBracket => TokenKind::RightBracket,
+            Self::LeftParenthesis => TokenKind::LeftParenthesis,
+            Self::RightParenthesis => TokenKind::RightParenthesis,
+            Self::Plus => TokenKind::Plus,
+            Self::Minus => TokenKind::Minus,
+            Self::Star => TokenKind::Star,
+            Self::StarStar => TokenKind::StarStar,
+            Self::Slash => TokenKind::Slash,
+            Self::Percent => TokenKind::Percent,
+            Self::Ampersand => TokenKind::Ampersand,
+            Self::Caret => TokenKind::Caret,
+            Self::Pipe => TokenKind::Pipe,
+            Self::Bang => TokenKind::Bang,
+            Self::BangEqual => TokenKind::BangEqual,
+            Self::Equal => TokenKind::Equal,
+            Self::EqualEqual => TokenKind::EqualEqual,
+            Self::Less => TokenKind::Less,
+            Self::LessEqual => TokenKind::LessEqual,
+            Self::Greater => TokenKind::Greater,
+            Self::GreaterEqual => TokenKind::GreaterEqual,
+            Self::At => TokenKind::At,
+            Self::Colon => TokenKind::Colon,
+            Self::Comma => TokenKind::Comma,
+            Self::Dollar => TokenKind::Dollar,
+            Self::Dot => TokenKind::Dot,
+            Self::Hash => TokenKind::Hash,
+            Self::QuestionMark => TokenKind::QuestionMark,
+            Self::Semicolon => TokenKind::Semicolon,
+            Self::Underscore => TokenKind::Underscore,
+            Self::Impure => TokenKind::Impure,
+            Self::If => TokenKind::If,
+            Self::Then => TokenKind::Then,
+            Self::Elif => TokenKind::Elif,
+            Self::Else => TokenKind::Else,
+            Self::Pub => TokenKind::Pub,
+            Self::Use => TokenKind::Use,
+            Self::Ident(_) => TokenKind::Ident,
+            Self::Lit(_) => TokenKind::Literal,
+            Self::Ty(_) => TokenKind::Ty,
         }
     }
 }
 
+impl Display for Token {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LeftBrace => write!(f, "{{"),
+            Self::RightBrace => write!(f, "}}"),
+            Self::LeftBracket => write!(f, "["),
+            Self::RightBracket => write!(f, "]"),
+            Self::LeftParenthesis => write!(f, "("),
+            Self::RightParenthesis => write!(f, ")"),
+            Self::Plus => write!(f, "+"),
+            Self::Minus => write!(f, "-"),
+            Self::Star => write!(f, "*"),
+            Self::StarStar => write!(f, "**"),
+            Self::Slash => write!(f, "/"),
+            Self::Percent => write!(f, "%"),
+            Self::Ampersand => write!(f, "&"),
+            Self::Caret => write!(f, "^"),
+            Self::Pipe => write!(f, "|"),
+            Self::Bang => write!(f, "!"),
+            Self::BangEqual => write!(f, "!="),
+            Self::Equal => write!(f, "="),
+            Self::EqualEqual => write!(f, "=="),
+            Self::Less => write!(f, "<"),
+            Self::LessEqual => write!(f, "<="),
+            Self::Greater => write!(f, ">"),
+            Self::GreaterEqual => write!(f, ">="),
+            Self::At => write!(f, "@"),
+            Self::Colon => write!(f, ":"),
+            Self::Comma => write!(f, ","),
+            Self::Dollar => write!(f, "$"),
+            Self::Dot => write!(f, "."),
+            Self::Hash => write!(f, "#"),
+            Self::QuestionMark => write!(f, "?"),
+            Self::Semicolon => write!(f, ";"),
+            Self::Underscore => write!(f, "_"),
+            Self::Impure => write!(f, "impure"),
+            Self::If => write!(f, "if"),
+            Self::Then => write!(f, "then"),
+            Self::Elif => write!(f, "elif"),
+            Self::Else => write!(f, "else"),
+            Self::Pub => write!(f, "pub"),
+            Self::Use => write!(f, "use"),
+            Self::Ident(name) => write!(f, "{name}"),
+            Self::Lit(lit) => write!(f, "{lit:?}"),
+            Self::Ty(ty) => write!(f, "{ty}"),
+        }
+    }
+}
+
+impl TokenKind {
+    pub const fn can_start_pattern(self) -> bool {
+        matches!(
+            self,
+            Self::LeftBracket | Self::Literal | Self::Ident | Self::Underscore
+        )
+    }
+    pub const fn is_primary(self) -> bool {
+        matches!(self, Self::Literal | Self::LeftParenthesis | Self::Ident)
+    }
+    pub const fn is_operator(self) -> bool {
+        matches!(
+            self,
+            Self::Ampersand
+                | Self::Caret
+                | Self::Pipe
+                | Self::Plus
+                | Self::Minus
+                | Self::Star
+                | Self::StarStar
+                | Self::Slash
+                | Self::Percent
+                | Self::BangEqual
+                | Self::Equal
+                | Self::EqualEqual
+                | Self::Less
+                | Self::LessEqual
+                | Self::Greater
+                | Self::GreaterEqual
+                | Self::At
+                | Self::Colon
+                | Self::Hash
+        )
+    }
+    pub const fn can_start_expr(self) -> bool {
+        matches!(
+            self,
+            Self::Ident
+                | Self::Bang
+                | Self::Minus
+                | Self::LeftParenthesis
+                | Self::LeftBracket
+                | Self::Literal
+                | Self::If
+        )
+    }
+}
+
 impl Located<Token> {
-    pub fn expect_ident_name(&self, msg: impl Into<String>) -> Result<Located<String>> {
-        if let TokenValue::Ident(name) = &self.node.value {
-            Ok(name.clone().at(self.loc.clone()))
-        } else {
-            err!(ErrorKind::MissingIdentifier, self.loc.clone(), msg)
+    pub fn try_ident(self) -> Result<Located<String>> {
+        match self.node {
+            Token::Ident(name) => Ok(name.at(self.loc)),
+            _ => err!(ErrorKind::ExpectedIdentifier, self.loc,),
         }
     }
 }

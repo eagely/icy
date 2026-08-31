@@ -1,5 +1,7 @@
-use super::{InferCtx, Scheme};
-use crate::model::Ty;
+use crate::{
+    checker::{InferCtx, Scheme},
+    model::{Ty, ty::TyVar},
+};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub struct TyEnv {
@@ -10,14 +12,14 @@ pub struct TyEnv {
 impl TyEnv {
     pub fn root(ctx: &mut InferCtx) -> Rc<RefCell<Self>> {
         let mut bindings = HashMap::new();
-        let v = ctx.fresh_id();
+        let v = TyVar::fresh(ctx.fresh_id());
         bindings.insert(
             "println".to_string(),
             Scheme {
-                vars: vec![v],
+                vars: vec![v.clone()],
                 constraints: Vec::new(),
                 ty: Ty::Arrow {
-                    param: Box::new(Ty::Var(v)),
+                    param: Box::new(Ty::Var(v.clone())),
                     ret: Box::new(Ty::Var(v)),
                 },
             },
