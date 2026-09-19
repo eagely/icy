@@ -1,12 +1,8 @@
 use crate::model::Loc;
-use std::{
-    fmt::{Display, Formatter},
-    rc::Rc,
-};
+use std::fmt::{Display, Formatter};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WarningKind {
-    UnusedVariable,
     UnusedFunction,
     UnusedGeneric,
 }
@@ -14,7 +10,6 @@ pub enum WarningKind {
 impl Display for WarningKind {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::UnusedVariable => "Unused variable",
             Self::UnusedFunction => "Unused function",
             Self::UnusedGeneric => "Unused generic",
         };
@@ -25,7 +20,7 @@ impl Display for WarningKind {
 #[derive(Debug)]
 pub struct Warning {
     pub kind: WarningKind,
-    pub loc: Option<Rc<Loc>>,
+    pub loc: Option<Loc>,
     pub help: Option<String>,
 }
 
@@ -44,7 +39,7 @@ impl Display for Warning {
 }
 
 impl Warning {
-    pub const fn new(kind: WarningKind, loc: Rc<Loc>) -> Self {
+    pub const fn new(kind: WarningKind, loc: Loc) -> Self {
         Self {
             kind,
             loc: Some(loc),
@@ -52,7 +47,7 @@ impl Warning {
         }
     }
 
-    pub fn with_help(kind: WarningKind, loc: Rc<Loc>, help: impl Into<String>) -> Self {
+    pub fn with_help(kind: WarningKind, loc: Loc, help: impl Into<String>) -> Self {
         Self {
             kind,
             loc: Some(loc),

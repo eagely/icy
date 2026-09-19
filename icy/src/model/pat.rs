@@ -5,16 +5,12 @@ pub enum Pat {
     Any,
     EmptyList,
     Cons {
-        x: Box<Located<Pat>>,
-        xs: Box<Located<Pat>>,
+        x: Box<Located<Self>>,
+        xs: Box<Located<Self>>,
     },
     Group {
         patterns: Vec<Located<Self>>,
     },
-    Lit {
-        value: Lit,
-    },
-    Param {
-        name: String,
-    },
+    Lit(Lit),
+    Param(String),
 }

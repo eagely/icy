@@ -9,21 +9,20 @@ pub struct TypedExpr {
 #[derive(Clone, Debug)]
 pub enum TypedExprKind {
     Unary {
-        op: Located<UnaryOp>,
+        op: UnaryOp,
         expr: Box<Located<TypedExpr>>,
     },
     Binary {
         left: Box<Located<TypedExpr>>,
-        op: Located<BinOp>,
+        op: BinOp,
         right: Box<Located<TypedExpr>>,
     },
     Call {
         function: Box<Located<TypedExpr>>,
         arg: Box<Located<TypedExpr>>,
     },
-    Ident {
-        name: Located<String>,
-    },
+    Ident(String),
+    Lit(Lit),
     If {
         branches: Vec<(Located<TypedExpr>, Located<TypedExpr>)>,
         otherwise: Box<Located<TypedExpr>>,
@@ -31,9 +30,6 @@ pub enum TypedExprKind {
     Lambda {
         pattern: Located<Pat>,
         body: Box<Located<TypedExpr>>,
-    },
-    Lit {
-        value: Located<Lit>,
     },
     List {
         elements: Vec<Located<TypedExpr>>,

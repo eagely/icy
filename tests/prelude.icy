@@ -1,4 +1,0 @@
-pub use superr;
-add a b = a + b;
-superr.sub 3 2;
-

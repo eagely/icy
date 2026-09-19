@@ -1,9 +1,0 @@
-impure {
-    add x y = x + y;
-    add 1 2;
-    println (add "hello" "world");
-    nesting a b c = a + b + c;
-    nestedGenericFunction x y z = nesting x y z;
-    println (nestedGenericFunction 1 2 3);
-    println (nestedGenericFunction "hi" "hello" "hi");
-};

@@ -1,14 +1,14 @@
 mod checker;
+mod cir;
 mod codegen;
 mod diagnostics;
-mod interpreter;
 mod lexer;
 mod model;
 mod modules;
 mod monomorphizer;
 mod parser;
 
-use crate::{model::Loc, modules::Modules};
+use crate::{diagnostics::ErrorKind, model::Loc, modules::Modules};
 use diagnostics::Result;
 use std::{
     env::args,
@@ -90,12 +90,12 @@ fn run(path: Rc<Path>) -> Result<PathBuf> {
     let out_dir = Path::new("target/icy-out");
     std::fs::create_dir_all(out_dir).map_err(|e| {
         crate::error!(
-            crate::diagnostics::ErrorKind::IoError,
-            Rc::new(Loc { row: 0, col: 0 }),
+            ErrorKind::IoError,
+            Loc::zero(),
             format!("Could not create output directory: {e}")
         )
     })?;
     let out_path = out_dir.join(path.file_stem().unwrap_or_default());
 
-    Ok(modules.compile(path, &out_path)?)
+    modules.compile(path, &out_path)
 }

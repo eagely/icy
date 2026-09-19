@@ -1,6 +1,6 @@
 use crate::{
     checker::Constraint,
-    model::{Located, Ty, ty::TyVar},
+    model::{Located, Ty, TyVar},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

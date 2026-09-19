@@ -1,19 +1,70 @@
-use std::fmt::{Debug, Display, Formatter};
+use std::{
+    cmp::{max, min},
+    fmt::{Debug, Display, Formatter},
+};
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub struct Loc {
-    pub row: usize,
-    pub col: usize,
+    pub start_row: u32,
+    pub start_col: u32,
+    pub end_row: u32,
+    pub end_col: u32,
+}
+
+impl Loc {
+    pub const fn new(start_row: u32, start_col: u32, end_row: u32, end_col: u32) -> Self {
+        Self {
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+        }
+    }
+
+    pub const fn zero() -> Self {
+        Self {
+            start_row: 0,
+            start_col: 0,
+            end_row: 0,
+            end_col: 0,
+        }
+    }
+
+    pub fn merge(&self, other: Self) -> Self {
+        let (start_row, start_col) = min(
+            (self.start_row, self.start_col),
+            (other.start_row, other.start_col),
+        );
+
+        let (end_row, end_col) = max((self.end_row, self.end_col), (other.end_row, other.end_col));
+        Self {
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+        }
+    }
 }
 
 impl Debug for Loc {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        write!(f, "{:?}:{:?}", self.row + 1, self.col + 1)
+        if (self.start_row, self.start_col) == (self.end_row, self.end_col) {
+            write!(f, "{}:{}", self.start_row + 1, self.start_col + 1)
+        } else {
+            write!(
+                f,
+                "{}:{} - {}:{}",
+                self.start_row + 1,
+                self.start_col + 1,
+                self.end_row + 1,
+                self.end_col + 1
+            )
+        }
     }
 }
 
 impl Display for Loc {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        write!(f, "{}:{}", self.row + 1, self.col + 1)
+        Debug::fmt(self, f)
     }
 }

@@ -1,51 +1,107 @@
+use crate::{
+    diagnostics::{ErrorKind, Result, UnwrapOrIce},
+    error,
+    model::Loc,
+};
 use inkwell::{
     OptimizationLevel,
     targets::{CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine},
 };
 use std::{path::Path, process::Command};
 
-pub fn compile_to_executable(
-    module: &inkwell::module::Module,
-    out_path: &Path,
-) -> Result<(), String> {
-    Target::initialize_native(&InitializationConfig::default()).map_err(|e| e.to_string())?;
+pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) -> Result<()> {
+    Target::initialize_native(&InitializationConfig::default()).map_err(|e| {
+        error!(
+            ErrorKind::ToolchainError,
+            Loc::zero(),
+            format!("failed to initialize native target: {e}")
+        )
+    })?;
 
     let triple = TargetMachine::get_default_triple();
-    let target = Target::from_triple(&triple).map_err(|e| e.to_string())?;
+
+    let target = Target::from_triple(&triple).map_err(|e| {
+        error!(
+            ErrorKind::ToolchainError,
+            Loc::zero(),
+            format!("unsupported target triple `{triple}`: {e}")
+        )
+    })?;
+
     let cpu = TargetMachine::get_host_cpu_name();
+    let cpu_str = cpu
+        .to_str()
+        .unwrap_or_ice(Loc::zero(), "host CPU name isn't valid UTF-8");
+
     let features = TargetMachine::get_host_cpu_features();
+    let features_str = features
+        .to_str()
+        .unwrap_or_ice(Loc::zero(), "host CPU features string isn't valid UTF-8");
 
     let machine = target
         .create_target_machine(
             &triple,
-            cpu.to_str().unwrap(),
-            features.to_str().unwrap(),
+            cpu_str,
+            features_str,
             OptimizationLevel::Default,
-            RelocMode::Default,
+            RelocMode::PIC,
             CodeModel::Default,
         )
-        .ok_or("failed to create target machine")?;
+        .ok_or_else(|| {
+            error!(
+                ErrorKind::ToolchainError,
+                Loc::zero(),
+                format!("failed to create a target machine for `{triple}`")
+            )
+        })?;
 
     let obj_path = out_path.with_extension("o");
     machine
         .write_to_file(module, FileType::Object, &obj_path)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            error!(
+                ErrorKind::IoError,
+                Loc::zero(),
+                format!("failed to write object file `{}`: {e}", obj_path.display())
+            )
+        })?;
 
-    // Link against the runtime static lib + libc. Adjust the -L path to
-    // wherever `cargo build -p runtime` drops libruntime.a.
+    let exe = std::env::current_exe().map_err(|e| {
+        error!(
+            ErrorKind::IoError,
+            Loc::zero(),
+            format!("failed to locate the compiler executable: {e}")
+        )
+    })?;
+    let mut lib_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    if lib_dir.file_name().is_some_and(|n| n == "deps") {
+        lib_dir.pop();
+    }
+
     let status = Command::new("cc")
         .arg(&obj_path)
         .arg("-L")
-        .arg("target/debug") // TODO: pass this in properly, don't hardcode
+        .arg(&lib_dir)
         .arg("-lruntime")
         .arg("-lm")
         .arg("-o")
         .arg(out_path)
         .status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            error!(
+                ErrorKind::IoError,
+                Loc::zero(),
+                format!("failed to invoke `cc`: {e}")
+            )
+        })?;
 
     if !status.success() {
-        return Err(format!("linker failed with status {status}"));
+        return Err(error!(
+            ErrorKind::LinkError,
+            Loc::zero(),
+            format!("linking failed with status {status}")
+        ));
     }
+
     Ok(())
 }

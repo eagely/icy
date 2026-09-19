@@ -1,6 +1,11 @@
+use crate::{
+    diagnostics::{ErrorKind, Result},
+    err,
+    model::{Lit, Loc},
+};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::{Display, Formatter},
     hash::Hash,
     path::Path,
@@ -12,14 +17,12 @@ pub struct TyVar(Rc<TyVarCell>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TyVarCell {
-    id: usize,
     resolved: RefCell<Option<Ty>>,
 }
 
 impl TyVar {
-    pub fn fresh(id: usize) -> Self {
-        TyVar(Rc::new(TyVarCell {
-            id,
+    pub fn fresh() -> Self {
+        Self(Rc::new(TyVarCell {
             resolved: RefCell::new(None),
         }))
     }
@@ -71,17 +74,86 @@ pub enum Ty {
 }
 
 impl Ty {
-    pub fn chase(&self) -> Ty {
+    pub fn fresh() -> Self {
+        Self::Var(TyVar::fresh())
+    }
+    pub fn chase(&self) -> Self {
         match self {
-            Ty::Var(v) => match v.resolved() {
-                Some(inner) => {
+            Self::Var(v) => v.resolved().map_or_else(
+                || self.clone(),
+                |inner| {
                     let final_ty = inner.chase();
                     v.set_resolved(final_ty.clone());
                     final_ty
-                }
-                None => self.clone(),
-            },
+                },
+            ),
             other => other.clone(),
+        }
+    }
+
+    pub fn zonk(&self) -> Self {
+        match self.chase() {
+            Self::Var(v) => Self::Var(v),
+            Self::Arrow { param, ret } => Self::Arrow {
+                param: Box::new(Self::zonk(&param)),
+                ret: Box::new(Self::zonk(&ret)),
+            },
+            Self::Action { ret } => Self::Action {
+                ret: Box::new(Self::zonk(&ret)),
+            },
+            Self::List { elements } => Self::List {
+                elements: Box::new(Self::zonk(&elements)),
+            },
+            other => other,
+        }
+    }
+
+    pub fn unify(&self, with: &Self, loc: Loc) -> Result<()> {
+        match (self.zonk(), with.zonk()) {
+            (Self::Var(v1), Self::Var(v2)) if v1 == v2 => Ok(()),
+            (Self::Var(v), ty) | (ty, Self::Var(v)) => {
+                if ty.occurs(&v) {
+                    err!(ErrorKind::InfiniteType, loc)
+                } else {
+                    v.bind(ty);
+                    Ok(())
+                }
+            }
+            (Self::Int, Self::Int)
+            | (Self::Bool, Self::Bool)
+            | (Self::Str, Self::Str)
+            | (Self::Float, Self::Float)
+            | (Self::Unit, Self::Unit) => Ok(()),
+            (Self::Arrow { param: p1, ret: r1 }, Self::Arrow { param: p2, ret: r2 }) => {
+                p1.unify(&p2, loc)?;
+                r1.unify(&r2, loc)
+            }
+            (Self::Action { ret: r1 }, Self::Action { ret: r2 }) => r1.unify(&r2, loc),
+            (Self::List { elements: e1 }, Self::List { elements: e2 }) => e1.unify(&e2, loc),
+            (t1, t2) => err!(
+                ErrorKind::TypeMismatch,
+                loc,
+                format!("Mismatched types, expected {t1}, found {t2}"),
+            ),
+        }
+    }
+
+    pub fn free_vars(&self, out: &mut HashSet<TyVar>) {
+        match self.zonk() {
+            Self::Var(v) => {
+                out.insert(v);
+            }
+            Self::Arrow { param, ret } => {
+                param.free_vars(out);
+                ret.free_vars(out);
+            }
+            Self::Action { ret } => {
+                ret.free_vars(out);
+            }
+            Self::List { elements } => {
+                elements.free_vars(out);
+            }
+            _ => {}
         }
     }
 
@@ -95,9 +167,9 @@ impl Ty {
         }
     }
 
-    pub fn substitute(&self, mapping: &HashMap<TyVar, Ty>) -> Ty {
+    pub fn substitute(&self, mapping: &HashMap<TyVar, Self>) -> Self {
         match self {
-            Self::Var(v) => mapping.get(&v).cloned().unwrap_or_else(|| self.clone()),
+            Self::Var(v) => mapping.get(v).cloned().unwrap_or_else(|| self.clone()),
             Self::Arrow { param, ret } => Self::Arrow {
                 param: Box::new(param.substitute(mapping)),
                 ret: Box::new(ret.substitute(mapping)),
@@ -109,6 +181,18 @@ impl Ty {
                 elements: Box::new(elements.substitute(mapping)),
             },
             other => other.clone(),
+        }
+    }
+}
+
+impl From<&Lit> for Ty {
+    fn from(value: &Lit) -> Self {
+        match value {
+            Lit::Bool(_) => Self::Bool,
+            Lit::Float(_) => Self::Float,
+            Lit::Int(_) => Self::Int,
+            Lit::Str(_) => Self::Str,
+            Lit::Unit => Self::Unit,
         }
     }
 }
@@ -128,13 +212,7 @@ impl Display for Ty {
             Self::Action { ret } => write!(f, "Action<{ret}>"),
             Self::List { elements } => write!(f, "List<{elements}>"),
             Self::Module { path } => write!(f, "Module<{path:?}>"),
-            Self::Var(v) => write!(f, "'t{v}"),
+            Self::Var(_) => write!(f, "a generic type"),
         }
-    }
-}
-
-impl Display for TyVar {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "'t{}", self)
     }
 }

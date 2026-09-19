@@ -1,7 +1,7 @@
 use crate::{
     diagnostics::{ErrorKind, Result},
     err,
-    model::{Lit, Located, LocatedExt as _, Ty},
+    model::{Lit, Located, LocatedExt as _},
 };
 use std::fmt::{Display, Formatter};
 
@@ -48,7 +48,6 @@ pub enum Token {
     Use,
     Ident(String),
     Lit(Lit),
-    Ty(Ty),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +93,6 @@ pub enum TokenKind {
     Use,
     Ident,
     Literal,
-    Ty,
 }
 
 impl Token {
@@ -141,7 +139,6 @@ impl Token {
             Self::Use => TokenKind::Use,
             Self::Ident(_) => TokenKind::Ident,
             Self::Lit(_) => TokenKind::Literal,
-            Self::Ty(_) => TokenKind::Ty,
         }
     }
 }
@@ -189,8 +186,7 @@ impl Display for Token {
             Self::Pub => write!(f, "pub"),
             Self::Use => write!(f, "use"),
             Self::Ident(name) => write!(f, "{name}"),
-            Self::Lit(lit) => write!(f, "{lit:?}"),
-            Self::Ty(ty) => write!(f, "{ty}"),
+            Self::Lit(value) => write!(f, "{value:?}"),
         }
     }
 }
@@ -199,12 +195,14 @@ impl TokenKind {
     pub const fn can_start_pattern(self) -> bool {
         matches!(
             self,
-            Self::LeftBracket | Self::Literal | Self::Ident | Self::Underscore
+            Self::LeftParenthesis
+                | Self::LeftBracket
+                | Self::Literal
+                | Self::Ident
+                | Self::Underscore
         )
     }
-    pub const fn is_primary(self) -> bool {
-        matches!(self, Self::Literal | Self::LeftParenthesis | Self::Ident)
-    }
+
     pub const fn is_operator(self) -> bool {
         matches!(
             self,
@@ -229,6 +227,7 @@ impl TokenKind {
                 | Self::Hash
         )
     }
+
     pub const fn can_start_expr(self) -> bool {
         matches!(
             self,

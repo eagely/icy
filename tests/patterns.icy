@@ -1,5 +1,0 @@
-f : Int Int Int;
-f 1000 _ = 7;
-f _ _ = 0;
-println (f 9 2112);
-

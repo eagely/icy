@@ -15,9 +15,8 @@ pub enum Expr {
         function: Box<Located<Self>>,
         arg: Box<Located<Self>>,
     },
-    Ident {
-        name: Located<String>,
-    },
+    Ident(String),
+    Lit(Lit),
     If {
         branches: Vec<(Located<Self>, Located<Self>)>,
         otherwise: Box<Located<Self>>,
@@ -28,9 +27,6 @@ pub enum Expr {
     },
     List {
         elements: Vec<Located<Self>>,
-    },
-    Literal {
-        value: Located<Lit>,
     },
     Member {
         receiver: Box<Located<Self>>,

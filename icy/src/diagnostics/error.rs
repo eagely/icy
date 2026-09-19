@@ -1,8 +1,5 @@
 use crate::model::Loc;
-use std::{
-    fmt::{Display, Formatter},
-    rc::Rc,
-};
+use std::fmt::{Display, Formatter};
 
 #[macro_export]
 macro_rules! error {
@@ -17,7 +14,7 @@ macro_rules! error {
         $crate::diagnostics::Error {
             kind: $kind,
             loc: Some($loc),
-            help: Some(::std::convert::Into::into($help)),
+            help: Some(::core::convert::Into::into($help)),
         }
     };
 }
@@ -29,33 +26,46 @@ macro_rules! err {
     };
 }
 
+#[macro_export]
+macro_rules! ice {
+    ($loc:expr, $($arg:tt)*) => {{
+        eprintln!(
+            "internal compiler error at {:?}: {}\n\
+             this is a compiler bug, not your code\n\
+             if you can reproduce this error by running the same input again, please file an issue at https://codeberg.org/eagely/icy/issues\n\
+             otherwise it may be faulty hardware (RAM/CPU) rather than a software bug",
+            $loc,
+            format!($($arg)*)
+        );
+        std::process::exit(101);
+    }};
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    BuilderError,
+    ArityMismatch,
     CircularImport,
     DisallowedImpureCall,
-    DivisionByZero,
     DuplicateBinding,
+    DuplicateName,
     ExpectedExpr,
     InconsistentBindings,
     InfiniteType,
     InvalidArguments,
     InvalidIdentifier,
-    InvalidToken,
     IoError,
     ExpectedIdentifier,
-    MissingRuntimeFunction,
+    LinkError,
     ModuleNotFound,
     ModuleReadError,
     NonExhaustiveMatch,
     NotANumber,
     NotAPattern,
-    Overflow,
     ReservedToken,
     StrayVisibilityModifier,
+    ToolchainError,
     TypeMismatch,
     UnexpectedEndOfFile,
-    UnexpectedVoidReturn,
     UnknownToken,
     UnsupportedExpr,
     UnterminatedStatement,
@@ -65,39 +75,37 @@ pub enum ErrorKind {
 #[derive(Debug)]
 pub struct Error {
     pub kind: ErrorKind,
-    pub loc: Option<Rc<Loc>>,
+    pub loc: Option<Loc>,
     pub help: Option<String>,
 }
 
 impl Display for ErrorKind {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::BuilderError => "Builder error",
+            Self::ArityMismatch => "Arity mismatch",
             Self::CircularImport => "Circular import",
             Self::DisallowedImpureCall => "Disallowed impure call",
-            Self::DivisionByZero => "Division by zero",
             Self::DuplicateBinding => "Duplicate binding",
+            Self::DuplicateName => "Duplicate name",
             Self::ExpectedExpr => "Expected expression",
             Self::InconsistentBindings => "Inconsistent binding",
             Self::InfiniteType => "Infinite type",
             Self::InvalidArguments => "Invalid arguments",
             Self::InvalidIdentifier => "Invalid identifier",
-            Self::InvalidToken => "Invalid token",
-            Self::IoError => "IO Error",
+            Self::IoError => "IO error",
+            Self::LinkError => "Link error",
             Self::ExpectedIdentifier => "Expected identifier",
-            Self::MissingRuntimeFunction => "Missing runtime function",
             Self::ModuleNotFound => "Module not found",
             Self::ModuleReadError => "Module read error",
             Self::NonExhaustiveMatch => "Non exhaustive match",
             Self::NotANumber => "Not a number",
             Self::NotAPattern => "Not a pattern",
-            Self::Overflow => "Overflow",
             Self::ReservedToken => "Reserved token",
             Self::StrayVisibilityModifier => "Stray visibility modifier",
+            Self::ToolchainError => "Toolchain error",
             Self::TypeMismatch => "Mismatched types",
             Self::UnexpectedEndOfFile => "Unexpected end of file",
-            Self::UnexpectedVoidReturn => "Unexpected void return",
-            Self::UnknownToken => "UnknownToken",
+            Self::UnknownToken => "Unknown token",
             Self::UnsupportedExpr => "Unsupported expression",
             Self::UnterminatedString => "Unterminated string",
             Self::UnterminatedStatement => "Unterminated statement",

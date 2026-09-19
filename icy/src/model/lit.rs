@@ -4,4 +4,5 @@ pub enum Lit {
     Float(f64),
     Int(i64),
     Str(String),
+    Unit,
 }

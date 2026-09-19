@@ -3,13 +3,13 @@ name = "runtime"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
-description = "Allocation and lazy-evaluation runtime support for the icy compiler"
+description = "Runtime support library for the icy compiler"
 repository.workspace = true
 license-file.workspace = true
+publish = false
 
 [lib]
 crate-type = ["staticlib"]
 
 [dependencies]
-num-bigint = "0.5.1"
-num-traits = "0.2.19"
+

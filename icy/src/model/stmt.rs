@@ -11,19 +11,11 @@ pub enum Stmt {
         name: Located<String>,
         clauses: Vec<Clause>,
     },
-    Expr {
-        expr: Located<Expr>,
-    },
-    Impure {
-        stmts: Vec<Located<Self>>,
-    },
+    Expr(Expr),
+    Impure(Vec<Located<Self>>),
     Use {
         path: Located<Rc<Path>>,
         name: Located<String>,
         public: bool,
-    },
-    VariableDefinition {
-        name: Located<String>,
-        body: Located<Expr>,
     },
 }

@@ -1,5 +1,0 @@
-use prelude;
-
-foo = 7;
-bar = -5;
-prelude.add foo bar;

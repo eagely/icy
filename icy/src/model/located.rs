@@ -1,21 +1,18 @@
 use crate::model::Loc;
-use std::{
-    fmt::{Display, Formatter},
-    rc::Rc,
-};
+use std::fmt::{Display, Formatter};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Located<T> {
     pub node: T,
-    pub loc: Rc<Loc>,
+    pub loc: Loc,
 }
 
 pub trait LocatedExt<T> {
-    fn at(self, loc: Rc<Loc>) -> Located<T>;
+    fn at(self, loc: Loc) -> Located<T>;
 }
 
 impl<T> LocatedExt<Self> for T {
-    fn at(self, loc: Rc<Loc>) -> Located<Self> {
+    fn at(self, loc: Loc) -> Located<Self> {
         Located { node: self, loc }
     }
 }
@@ -26,14 +23,4 @@ impl<T: Display> Display for Located<T> {
     }
 }
 
-impl<T> Located<T> {
-    pub fn map<U, F>(self, f: F) -> Located<U>
-    where
-        F: FnOnce(T) -> U,
-    {
-        Located {
-            node: f(self.node),
-            loc: self.loc,
-        }
-    }
-}
+impl<T: Copy> Copy for Located<T> {}

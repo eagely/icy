@@ -1,6 +1,7 @@
-use crate::model::ty::TyVar;
+use crate::model::TyVar;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Constraint {
     Addable(TyVar),
+    Numeric(TyVar),
 }

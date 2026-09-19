@@ -3,11 +3,11 @@ name = "icy"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+description = "LLVM compiler for the Icy programming language"
 readme.workspace = true
 repository.workspace = true
 license-file.workspace = true
-keywords = ["icy"]
-categories = ["compilers"]
+publish = false
 
 [lints.clippy]
 all = "warn"

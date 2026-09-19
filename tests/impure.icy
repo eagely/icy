@@ -1,3 +1,0 @@
-impure {
-    println "Hello World";
-};

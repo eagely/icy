@@ -8,7 +8,7 @@ pub enum Ctor {
 }
 
 impl Ctor {
-    pub fn arity(&self) -> usize {
+    pub const fn arity(&self) -> usize {
         match self {
             Self::True | Self::False | Self::Empty => 0,
             Self::Cons => 2,

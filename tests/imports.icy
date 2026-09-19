@@ -1,4 +1,0 @@
-use prelude;
-prelude.add 2 3;
-println (prelude.superr.sub 3 2);
-println (prelude.superr.doublenest.mul 2 3);

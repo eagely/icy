@@ -1,9 +1,8 @@
 use crate::{
     diagnostics::{ErrorKind, Result},
     err, error,
-    model::{Lit, Loc, Located, LocatedExt as _, Token, Ty},
+    model::{Lit, Loc, Located, LocatedExt as _, Token},
 };
-use std::rc::Rc;
 
 pub fn lex(source: &str) -> Result<Vec<Located<Token>>> {
     let mut lexer = Lexer::new(source);
@@ -12,9 +11,9 @@ pub fn lex(source: &str) -> Result<Vec<Located<Token>>> {
 
 struct Lexer {
     source: Vec<char>,
-    index: usize,
-    row: usize,
-    bol: usize,
+    index: u32,
+    row: u32,
+    bol: u32,
 }
 
 impl Lexer {
@@ -47,13 +46,11 @@ impl Lexer {
                 }
                 continue;
             }
-            if c == '(' && self.next(1) == Some(')') {
-                tokens.push(Token::Ty(Ty::Unit).at(self.loc()));
-                self.advance();
-                self.advance();
-                continue;
-            }
-            tokens.push(self.consume_token(c)?.at(self.loc()));
+
+            let (start_row, start_col) = self.pos();
+            let token = self.consume_token(c)?;
+            let (end_row, end_col) = self.pos();
+            tokens.push(token.at(Loc::new(start_row, start_col, end_row, end_col)));
             self.advance();
         }
         Ok(tokens)
@@ -69,22 +66,28 @@ impl Lexer {
     }
 
     fn current(&self) -> Option<char> {
-        self.source.get(self.index).copied()
+        self.next(0)
     }
 
-    fn next(&self, n: usize) -> Option<char> {
-        self.source.get(self.index + n).copied()
+    fn next(&self, n: u32) -> Option<char> {
+        self.source.get((self.index + n) as usize).copied()
     }
 
     const fn advance(&mut self) {
         self.index += 1;
     }
 
-    fn loc(&self) -> Rc<Loc> {
-        Rc::new(Loc {
-            row: self.row,
-            col: self.index.saturating_sub(self.bol),
-        })
+    fn slice(&self, start: u32, end: u32) -> String {
+        self.source[start as usize..end as usize].iter().collect()
+    }
+
+    const fn pos(&self) -> (u32, u32) {
+        (self.row, (self.index - self.bol))
+    }
+
+    const fn loc_point(&self) -> Loc {
+        let (row, col) = self.pos();
+        Loc::new(row, col, row, col)
     }
 
     fn consume_token(&mut self, c: char) -> Result<Token> {
@@ -145,12 +148,17 @@ impl Lexer {
             '#' => Token::Hash,
             '?' => Token::QuestionMark,
             ';' => Token::Semicolon,
-            '_' => Token::Underscore,
+            '_' if !self
+                .next(1)
+                .is_some_and(|c| c.is_alphanumeric() || c == '_') =>
+            {
+                Token::Underscore
+            }
             '\'' => {
                 return err!(
                     ErrorKind::ReservedToken,
-                    self.loc(),
-                    "The single quote ' is reseved for future use.",
+                    self.loc_point(),
+                    "The single quote ' is reserved for future use.",
                 );
             }
             '"' => return self.consume_string(),
@@ -162,7 +170,7 @@ impl Lexer {
                 } else {
                     err!(
                         ErrorKind::UnknownToken,
-                        self.loc(),
+                        self.loc_point(),
                         format!("Unknown token: {c}")
                     )
                 };
@@ -180,7 +188,7 @@ impl Lexer {
             self.advance();
         }
 
-        let raw: String = self.source[start..=self.index].iter().collect();
+        let raw = self.slice(start, self.index + 1);
 
         match raw.as_str() {
             "impure" => Token::Impure,
@@ -192,16 +200,13 @@ impl Lexer {
             "false" => Token::Lit(Lit::Bool(false)),
             "pub" => Token::Pub,
             "use" => Token::Use,
-            "Bool" => Token::Ty(Ty::Bool),
-            "Float" => Token::Ty(Ty::Float),
-            "Int" => Token::Ty(Ty::Int),
-            "String" => Token::Ty(Ty::Str),
             _ => Token::Ident(raw),
         }
     }
 
     fn consume_number(&mut self) -> Result<Token> {
-        let start = self.index;
+        let start_index = self.index;
+        let (start_row, start_col) = self.pos();
 
         while let Some(c) = self.next(1) {
             if !c.is_ascii_digit() {
@@ -210,50 +215,57 @@ impl Lexer {
             self.advance();
         }
 
-        if self.consume('.') {
-            match self.next(2) {
-                Some(c) if c.is_ascii_digit() => {
-                    while let Some(c) = self.next(1) {
-                        if !c.is_ascii_digit() {
-                            break;
-                        }
-                        self.advance();
-                    }
+        if self.next(1) == Some('.') && self.next(2).is_some_and(|c| c.is_ascii_digit()) {
+            self.advance();
 
-                    let number = self.source[start..=self.index].iter().collect::<String>();
-
-                    return Ok(Token::Lit(Lit::Float(
-                        number
-                            .parse()
-                            .map_err(|_| error!(ErrorKind::NotANumber, self.loc()))?,
-                    )));
+            while let Some(c) = self.next(1) {
+                if !c.is_ascii_digit() {
+                    break;
                 }
-                _ => (),
+                self.advance();
             }
+
+            let number = self.slice(start_index, self.index + 1);
+            let (end_row, end_col) = self.pos();
+
+            return Ok(Token::Lit(Lit::Float(number.parse().map_err(|_| {
+                error!(
+                    ErrorKind::NotANumber,
+                    Loc::new(start_row, start_col, end_row, end_col)
+                )
+            })?)));
         }
 
-        let number = self.source[start..=self.index].iter().collect::<String>();
+        let number = self.slice(start_index, self.index + 1);
+        let (end_row, end_col) = self.pos();
 
-        Ok(Token::Lit(Lit::Int(
-            number
-                .parse()
-                .map_err(|_| error!(ErrorKind::NotANumber, self.loc()))?,
-        )))
+        Ok(Token::Lit(Lit::Int(number.parse().map_err(|_| {
+            error!(
+                ErrorKind::NotANumber,
+                Loc::new(start_row, start_col, end_row, end_col)
+            )
+        })?)))
     }
 
     fn consume_string(&mut self) -> Result<Token> {
         let start = self.index + 1;
+        let (start_row, start_col) = self.pos();
+
         while let Some(c) = self.next(1) {
             self.advance();
+            if c == '\n' {
+                self.row += 1;
+                self.bol = self.index + 1;
+            }
             if c == '"' {
-                return Ok(Token::Lit(Lit::Str(
-                    self.source[start..self.index].iter().collect(),
-                )));
+                return Ok(Token::Lit(Lit::Str(self.slice(start, self.index))));
             }
         }
+
+        let (end_row, end_col) = self.pos();
         err!(
             ErrorKind::UnterminatedString,
-            self.loc(),
+            Loc::new(start_row, start_col, end_row, end_col),
             "Expected a \" after this string.",
         )
     }

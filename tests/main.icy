@@ -1,0 +1,2 @@
+foo x y = x + y;
+println (foo "Hello" "World");
