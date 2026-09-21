@@ -1,5 +1,8 @@
 use crate::model::Loc;
-use std::fmt::{Display, Formatter};
+use std::{
+    borrow::Cow,
+    fmt::{Display, Formatter},
+};
 
 #[macro_export]
 macro_rules! error {
@@ -76,7 +79,7 @@ pub enum ErrorKind {
 pub struct Error {
     pub kind: ErrorKind,
     pub loc: Option<Loc>,
-    pub help: Option<String>,
+    pub help: Option<Cow<'static, str>>,
 }
 
 impl Display for ErrorKind {

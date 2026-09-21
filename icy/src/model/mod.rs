@@ -1,6 +1,6 @@
-pub mod clause;
 pub mod cir_expr;
 pub mod cir_stmt;
+pub mod clause;
 pub mod expr;
 pub mod lit;
 pub mod loc;
@@ -17,9 +17,9 @@ pub mod typed_clause;
 pub mod typed_expr;
 pub mod typed_stmt;
 
-pub use clause::Clause;
 pub use cir_expr::{CirExpr, CirExprKind};
 pub use cir_stmt::{CirFunction, CirStmt};
+pub use clause::Clause;
 pub use expr::Expr;
 pub use lit::Lit;
 pub use loc::Loc;
