@@ -1,4 +1,7 @@
-use crate::model::{Clause, Expr, Located, Ty};
+use crate::{
+    model::{Located, Ty},
+    parser::{Clause, Expr},
+};
 use std::{path::Path, rc::Rc};
 
 #[derive(Debug)]

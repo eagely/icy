@@ -1,14 +1,18 @@
-pub mod precedence;
+mod clause;
+mod expr;
+mod precedence;
+mod stmt;
 
+pub use clause::Clause;
+pub use expr::Expr;
 pub use precedence::Precedence;
+pub use stmt::Stmt;
 
 use crate::{
     diagnostics::{ErrorKind, Result},
     err,
-    model::{
-        Clause, Expr, Lit, Loc, Located, LocatedExt as _, Pat, Stmt, Token, TokenKind, Ty, TyVar,
-        UnaryOp, ops::BinOp,
-    },
+    lexer::{Token, TokenKind},
+    model::{BinOp, Lit, Loc, Located, LocatedExt as _, Pat, Ty, TyVar, UnaryOp},
 };
 use std::{collections::HashMap, path::PathBuf, rc::Rc};
 

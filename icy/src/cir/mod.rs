@@ -1,10 +1,13 @@
+mod cir_expr;
+mod cir_stmt;
+
+pub use cir_expr::{CirExpr, CirExprKind};
+pub use cir_stmt::{CirFunction, CirStmt};
+
 use crate::{
+    checker::{TypedClause, TypedExpr, TypedExprKind, TypedFunction, TypedStmt},
     ice,
-    model::{
-        CirExpr, CirExprKind, CirFunction, CirStmt, Lit, Loc, Located, LocatedExt, Pat, Ty,
-        TypedClause, TypedExpr, TypedExprKind, TypedStmt, UnaryOp, ops::BinOp,
-        typed_stmt::TypedFunction,
-    },
+    model::{BinOp, Lit, Loc, Located, LocatedExt as _, Pat, Ty, UnaryOp},
 };
 
 pub fn lower(stmts: Vec<Located<TypedStmt>>) -> Vec<Located<CirStmt>> {

@@ -1,29 +1,27 @@
-pub mod constraint;
-pub mod infer_ctx;
-pub mod scheme;
-pub mod ty_env;
+mod constraint;
+mod exhaustiveness;
+mod infer_ctx;
+mod scheme;
+mod ty_env;
+mod typed_clause;
+mod typed_expr;
+mod typed_stmt;
 
 pub use constraint::Constraint;
 pub use infer_ctx::InferCtx;
 pub use scheme::Scheme;
 pub use ty_env::TyEnv;
-
-mod exhaustiveness;
+pub use typed_clause::TypedClause;
+pub use typed_expr::{TypedExpr, TypedExprKind};
+pub use typed_stmt::{TypedFunction, TypedStmt};
 
 use crate::{
-    checker::exhaustiveness::Ctor::{self},
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _, Warning, WarningKind},
     err, error,
-    model::{
-        Clause,
-        Expr::{self},
-        Lit, Loc, Located, LocatedExt, Pat, Stmt, Ty, TyVar, TypedClause, TypedExpr,
-        TypedExprKind::{self},
-        UnaryOp,
-        ops::BinOp,
-        typed_stmt::{TypedFunction, TypedStmt},
-    },
+    model::{BinOp, Lit, Loc, Located, LocatedExt, Pat, Ty, TyVar, UnaryOp},
+    parser::{Clause, Expr, Stmt},
 };
+use exhaustiveness::Ctor;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},

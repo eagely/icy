@@ -1,4 +1,4 @@
-use crate::model::{Lit, Located, Pat, Ty, UnaryOp, ops::BinOp};
+use crate::model::{BinOp, Lit, Located, Pat, Ty, UnaryOp};
 
 #[derive(Clone, Debug)]
 pub struct TypedExpr {

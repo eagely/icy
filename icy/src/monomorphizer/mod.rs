@@ -1,6 +1,14 @@
-use crate::model::{
-    CirExpr, CirExprKind, CirFunction, CirStmt, Located, LocatedExt as _, MonoExpr, MonoExprKind,
-    MonoStmt, MonoTy, Ty, TyVar, mono_stmt::MonoFunction,
+mod mono_expr;
+mod mono_stmt;
+mod mono_ty;
+
+pub use mono_expr::{MonoExpr, MonoExprKind};
+pub use mono_stmt::{MonoFunction, MonoStmt};
+pub use mono_ty::MonoTy;
+
+use crate::{
+    cir::{CirExpr, CirExprKind, CirFunction, CirStmt},
+    model::{Located, LocatedExt as _, Ty, TyVar},
 };
 use std::collections::HashMap;
 

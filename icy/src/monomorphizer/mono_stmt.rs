@@ -1,4 +1,7 @@
-use crate::model::{Located, MonoExpr, MonoTy};
+use crate::{
+    model::Located,
+    monomorphizer::{MonoExpr, MonoTy},
+};
 
 #[derive(Debug)]
 pub struct MonoFunction {

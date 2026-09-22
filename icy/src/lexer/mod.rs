@@ -1,7 +1,11 @@
+mod token;
+
+pub use token::{Token, TokenKind};
+
 use crate::{
     diagnostics::{ErrorKind, Result},
     err, error,
-    model::{Lit, Loc, Located, LocatedExt as _, Token},
+    model::{Lit, Loc, Located, LocatedExt as _},
 };
 
 pub fn lex(source: &str) -> Result<Vec<Located<Token>>> {

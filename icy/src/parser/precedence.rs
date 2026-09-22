@@ -1,4 +1,4 @@
-use crate::model::TokenKind;
+use crate::lexer::TokenKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Precedence {

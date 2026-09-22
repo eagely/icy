@@ -1,13 +1,12 @@
 use crate::{
     checker::{self, Scheme},
     cir,
-    codegen::{self, emit::compile_to_executable},
+    codegen::{self, compile_to_executable},
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _},
-    err, error,
-    lexer::{self},
-    model::{Loc, Located, MonoStmt, Stmt},
-    monomorphizer,
-    parser::{self},
+    err, error, lexer,
+    model::{Loc, Located},
+    monomorphizer::{self, MonoStmt},
+    parser::{self, Stmt},
 };
 use inkwell::context::Context;
 use std::{

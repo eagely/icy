@@ -1,4 +1,7 @@
-use crate::model::{Lit, Located, MonoTy, Pat, UnaryOp, ops::BinOp};
+use crate::{
+    model::{BinOp, Lit, Located, Pat, UnaryOp},
+    monomorphizer::MonoTy,
+};
 
 #[derive(Clone, Debug)]
 pub struct MonoExpr {

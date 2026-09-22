@@ -1,4 +1,7 @@
-use crate::model::{Expr, Located, Pat};
+use crate::{
+    model::{Located, Pat},
+    parser::Expr,
+};
 
 #[derive(Clone, Debug)]
 pub struct Clause {

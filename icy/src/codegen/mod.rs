@@ -1,10 +1,12 @@
+mod emit;
+
+pub use emit::compile_to_executable;
+
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     err,
-    model::{
-        Lit, Loc, Located, LocatedExt, MonoExpr, MonoExprKind, MonoStmt, MonoTy, UnaryOp,
-        mono_stmt::MonoFunction, ops::BinOp,
-    },
+    model::{BinOp, Lit, Loc, Located, LocatedExt, UnaryOp},
+    monomorphizer::{MonoExpr, MonoExprKind, MonoFunction, MonoStmt, MonoTy},
 };
 use inkwell::{
     AddressSpace,
@@ -15,8 +17,6 @@ use inkwell::{
     values::{BasicValue, BasicValueEnum, FunctionValue, PointerValue},
 };
 use std::collections::HashMap;
-
-pub mod emit;
 
 pub fn codegen<'ctx>(
     ctx: &'ctx Context,

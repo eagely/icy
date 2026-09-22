@@ -1,4 +1,7 @@
-use crate::model::{CirExpr, Located, Ty};
+use crate::{
+    cir::CirExpr,
+    model::{Located, Ty},
+};
 
 pub struct CirFunction {
     pub name: Located<String>,

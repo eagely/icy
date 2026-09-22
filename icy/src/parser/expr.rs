@@ -1,4 +1,4 @@
-use crate::model::{Lit, Located, Pat, UnaryOp, ops::BinOp};
+use crate::model::{BinOp, Lit, Located, Pat, UnaryOp};
 
 #[derive(Clone, Debug)]
 pub enum Expr {

@@ -1,4 +1,7 @@
-use crate::model::{Located, Ty, TypedExpr, typed_clause::TypedClause};
+use crate::{
+    checker::{TypedClause, TypedExpr},
+    model::{Located, Ty},
+};
 
 #[derive(Debug)]
 pub struct TypedFunction {
