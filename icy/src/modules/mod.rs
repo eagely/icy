@@ -121,6 +121,8 @@ impl Modules {
         let tokens = lexer::lex(&source)?;
         let mut stmts = parser::parse(tokens)?;
 
+        dbg!(&stmts);
+
         let mut ty_deps = HashMap::new();
         for stmt in &mut stmts {
             if let UnresolvedStmt::Use {
