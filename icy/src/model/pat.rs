@@ -1,4 +1,7 @@
-use crate::model::{Lit, Located};
+use crate::{
+    model::{Lit, Located},
+    resolver::SymbolId,
+};
 
 #[derive(Clone, Debug)]
 pub enum Pat {
@@ -12,5 +15,5 @@ pub enum Pat {
         patterns: Vec<Located<Self>>,
     },
     Lit(Lit),
-    Param(String),
+    Param(SymbolId),
 }

@@ -1,10 +1,10 @@
 use crate::{
-    model::{Located, Pat},
-    parser::Expr,
+    model::Located,
+    parser::{UnresolvedExpr, UnresolvedPat},
 };
 
 #[derive(Clone, Debug)]
 pub struct Clause {
-    pub patterns: Vec<Located<Pat>>,
-    pub body: Located<Expr>,
+    pub patterns: Vec<Located<UnresolvedPat>>,
+    pub body: Located<UnresolvedExpr>,
 }

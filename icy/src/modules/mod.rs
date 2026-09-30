@@ -6,8 +6,10 @@ use crate::{
     err, error, lexer,
     model::{Loc, Located},
     monomorphizer::{self, MonoStmt},
-    parser::{self, Stmt},
+    parser::{self, UnresolvedStmt},
+    resolver::{self, SymbolId},
 };
+use index_vec::IndexVec;
 use inkwell::context::Context;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,6 +21,7 @@ use std::{
 pub struct Modules {
     ty_exports: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
     in_progress: HashSet<Rc<Path>>,
+    symbols: IndexVec<SymbolId, Located<String>>,
     program: Vec<Located<MonoStmt>>,
 }
 
@@ -32,6 +35,7 @@ impl Modules {
         Self {
             ty_exports: HashMap::new(),
             in_progress: HashSet::new(),
+            symbols: IndexVec::new(),
             program: Vec::new(),
         }
     }
@@ -40,7 +44,7 @@ impl Modules {
         self.load(entry.clone(), Loc::zero())?;
 
         let llvm_ctx = Context::create();
-        let module = codegen::codegen(&llvm_ctx, "icy_module", self.program)?;
+        let module = codegen::codegen(&llvm_ctx, "icy_module", &self.symbols, self.program)?;
 
         module.verify().unwrap_or_ice(
             Loc::zero(),
@@ -119,7 +123,7 @@ impl Modules {
 
         let mut ty_deps = HashMap::new();
         for stmt in &mut stmts {
-            if let Stmt::Use {
+            if let UnresolvedStmt::Use {
                 path,
                 name: _,
                 public: _,
@@ -132,16 +136,18 @@ impl Modules {
             }
         }
 
-        let result = checker::check(stmts, ty_deps);
+        let resolved = resolver::resolve(stmts, &mut self.symbols)?;
+
+        let result = checker::check(resolved, &self.symbols, ty_deps);
         for w in &result.warnings {
             println!("{w}");
         }
         let stmts = result.stmts?;
         let ty_exports = Rc::new(result.exports);
 
-        let cir_stmts = cir::lower(stmts);
+        let cir_stmts = cir::lower(stmts, &self.symbols);
 
-        let mono_stmts = monomorphizer::monomorphize(cir_stmts);
+        let mono_stmts = monomorphizer::monomorphize(cir_stmts, &self.symbols);
 
         self.in_progress.remove(&path);
         self.program.extend(mono_stmts);

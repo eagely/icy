@@ -1,9 +1,9 @@
-pub mod lit;
-pub mod loc;
-pub mod located;
-pub mod ops;
-pub mod pat;
-pub mod ty;
+mod lit;
+mod loc;
+mod located;
+mod ops;
+mod pat;
+mod ty;
 
 pub use lit::Lit;
 pub use loc::Loc;

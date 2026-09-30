@@ -1,4 +1,9 @@
-use crate::model::{BinOp, Lit, Located, Pat, Ty, UnaryOp};
+use std::{path::Path, rc::Rc};
+
+use crate::{
+    model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
+    resolver::SymbolId,
+};
 
 #[derive(Debug, Clone)]
 pub struct CirExpr {
@@ -21,11 +26,11 @@ pub enum CirExprKind {
         function: Box<Located<CirExpr>>,
         args: Vec<Located<CirExpr>>,
     },
-    Ident(String),
+    Ident(SymbolId),
     Lit(Lit),
     Param(usize),
     LetIn {
-        let_name: Located<String>,
+        let_sym: SymbolId,
         let_value: Box<Located<CirExpr>>,
         in_body: Box<Located<CirExpr>>,
     },
@@ -46,9 +51,9 @@ pub enum CirExprKind {
     IsNil(Box<Located<CirExpr>>),
     Head(Box<Located<CirExpr>>),
     Tail(Box<Located<CirExpr>>),
-    Member {
-        receiver: Box<Located<CirExpr>>,
-        field: Located<String>,
+    Path {
+        module: Rc<Path>,
+        item: Located<String>,
     },
 }
 

@@ -1,7 +1,7 @@
 use crate::model::Loc;
-use std::fmt::{Display, Formatter};
+use std::fmt::{self, Debug, Display, Formatter};
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 pub struct Located<T> {
     pub node: T,
     pub loc: Loc,
@@ -20,6 +20,12 @@ impl<T> LocatedExt<Self> for T {
 impl<T: Display> Display for Located<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} at {}", self.node, self.loc)
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Located<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.node, f)
     }
 }
 

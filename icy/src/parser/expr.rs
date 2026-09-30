@@ -1,7 +1,10 @@
-use crate::model::{BinOp, Lit, Located, Pat, UnaryOp};
+use crate::{
+    model::{BinOp, Lit, Located, UnaryOp},
+    parser::UnresolvedPat,
+};
 
 #[derive(Clone, Debug)]
-pub enum Expr {
+pub enum UnresolvedExpr {
     Unary {
         op: Located<UnaryOp>,
         expr: Box<Located<Self>>,
@@ -22,14 +25,14 @@ pub enum Expr {
         otherwise: Box<Located<Self>>,
     },
     Lambda {
-        pattern: Located<Pat>,
+        pattern: Located<UnresolvedPat>,
         body: Box<Located<Self>>,
     },
     List {
         elements: Vec<Located<Self>>,
     },
-    Member {
-        receiver: Box<Located<Self>>,
-        field: Located<String>,
+    Path {
+        segments: Vec<Located<String>>,
+        item: Located<String>,
     },
 }

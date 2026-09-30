@@ -1,17 +1,15 @@
-use crate::{
-    cir::CirExpr,
-    model::{Located, Ty},
-};
+use crate::{checker::GenericSignature, cir::CirExpr, model::Located, resolver::SymbolId};
 
-pub struct CirFunction {
-    pub name: Located<String>,
-    pub body: Located<CirExpr>,
-    pub param_types: Vec<Ty>,
-    pub ret_ty: Ty,
-}
-
+#[derive(Debug)]
 pub enum CirStmt {
     Expr(CirExpr),
     Function(CirFunction),
     Block(Vec<Located<Self>>),
+}
+
+#[derive(Debug)]
+pub struct CirFunction {
+    pub sym: SymbolId,
+    pub sig: GenericSignature,
+    pub body: Located<CirExpr>,
 }

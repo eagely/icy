@@ -1,4 +1,9 @@
-use crate::model::{BinOp, Lit, Located, Pat, Ty, UnaryOp};
+use std::{path::Path, rc::Rc};
+
+use crate::{
+    model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
+    resolver::SymbolId,
+};
 
 #[derive(Clone, Debug)]
 pub struct TypedExpr {
@@ -21,7 +26,7 @@ pub enum TypedExprKind {
         function: Box<Located<TypedExpr>>,
         arg: Box<Located<TypedExpr>>,
     },
-    Ident(String),
+    Ident(SymbolId),
     Lit(Lit),
     If {
         branches: Vec<(Located<TypedExpr>, Located<TypedExpr>)>,
@@ -34,8 +39,8 @@ pub enum TypedExprKind {
     List {
         elements: Vec<Located<TypedExpr>>,
     },
-    Member {
-        receiver: Box<Located<TypedExpr>>,
-        field: Located<String>,
+    Path {
+        module: Rc<Path>,
+        item: Located<String>,
     },
 }

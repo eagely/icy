@@ -7,6 +7,7 @@ mod model;
 mod modules;
 mod monomorphizer;
 mod parser;
+mod resolver;
 
 use crate::{diagnostics::ErrorKind, model::Loc, modules::Modules};
 use diagnostics::Result;

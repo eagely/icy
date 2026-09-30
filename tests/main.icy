@@ -1,2 +1,9 @@
 foo x y = x + y;
-println (foo "Hello" "World");
+foo 1 2;
+println (foo "hello" "world");
+foo 1.0 1.2;
+
+impure {
+	foo x y = y + x;
+	println (foo "hello" "world");
+};

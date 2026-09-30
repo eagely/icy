@@ -1,12 +1,21 @@
+use std::{path::Path, rc::Rc};
+
 use crate::{
     model::{BinOp, Lit, Located, Pat, UnaryOp},
     monomorphizer::MonoTy,
+    resolver::SymbolId,
 };
 
 #[derive(Clone, Debug)]
 pub struct MonoExpr {
     pub kind: MonoExprKind,
     pub ty: MonoTy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Instance {
+    pub sym: SymbolId,
+    pub args: Vec<MonoTy>,
 }
 
 #[derive(Clone, Debug)]
@@ -24,11 +33,12 @@ pub enum MonoExprKind {
         function: Box<Located<MonoExpr>>,
         args: Vec<Located<MonoExpr>>,
     },
-    Ident(String),
+    Ident(SymbolId),
+    Instance(Instance),
     Lit(Lit),
     Param(usize),
     LetIn {
-        let_name: Located<String>,
+        let_sym: SymbolId,
         let_value: Box<Located<MonoExpr>>,
         in_body: Box<Located<MonoExpr>>,
     },
@@ -49,9 +59,9 @@ pub enum MonoExprKind {
     IsNil(Box<Located<MonoExpr>>),
     Head(Box<Located<MonoExpr>>),
     Tail(Box<Located<MonoExpr>>),
-    Member {
-        receiver: Box<Located<MonoExpr>>,
-        field: Located<String>,
+    Path {
+        module: Rc<Path>,
+        item: Located<String>,
     },
 }
 

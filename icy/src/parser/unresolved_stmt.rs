@@ -1,20 +1,21 @@
 use crate::{
-    model::{Located, Ty},
-    parser::{Clause, Expr},
+    model::Located,
+    parser::{Clause, UnresolvedExpr},
+    resolver::Signature,
 };
 use std::{path::Path, rc::Rc};
 
 #[derive(Debug)]
-pub enum Stmt {
+pub enum UnresolvedStmt {
     FunctionDeclaration {
         name: Located<String>,
-        types: Vec<Located<Ty>>,
+        signature: Signature,
     },
     FunctionDefinition {
         name: Located<String>,
         clauses: Vec<Clause>,
     },
-    Expr(Expr),
+    Expr(UnresolvedExpr),
     Impure(Vec<Located<Self>>),
     Use {
         path: Located<Rc<Path>>,

@@ -1,12 +1,14 @@
 mod emit;
 
 pub use emit::compile_to_executable;
+use index_vec::IndexVec;
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
-    err,
+    error,
     model::{BinOp, Lit, Loc, Located, LocatedExt, UnaryOp},
     monomorphizer::{MonoExpr, MonoExprKind, MonoFunction, MonoStmt, MonoTy},
+    resolver::SymbolId,
 };
 use inkwell::{
     AddressSpace,
@@ -21,25 +23,31 @@ use std::collections::HashMap;
 pub fn codegen<'ctx>(
     ctx: &'ctx Context,
     module_name: &str,
+    symbols: &IndexVec<SymbolId, Located<String>>,
     stmts: Vec<Located<MonoStmt>>,
 ) -> Result<Module<'ctx>> {
-    let mut cg = Codegen::new(ctx, module_name);
+    let mut cg = Codegen::new(ctx, module_name, symbols);
     cg.codegen(stmts)?;
     Ok(cg.finish())
 }
 
-struct Codegen<'ctx> {
+struct Codegen<'sym, 'ctx> {
     ctx: &'ctx Context,
+    symbols: &'sym IndexVec<SymbolId, Located<String>>,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
-    vars: HashMap<String, (PointerValue<'ctx>, BasicTypeEnum<'ctx>)>,
+    vars: HashMap<SymbolId, (PointerValue<'ctx>, BasicTypeEnum<'ctx>)>,
     current_fn: FunctionValue<'ctx>,
     str_st: BasicTypeEnum<'ctx>,
     cons_st: BasicTypeEnum<'ctx>,
 }
 
-impl<'ctx> Codegen<'ctx> {
-    fn new(ctx: &'ctx Context, module_name: &str) -> Self {
+impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
+    fn new(
+        ctx: &'ctx Context,
+        module_name: &str,
+        symbols: &'sym IndexVec<SymbolId, Located<String>>,
+    ) -> Self {
         let module = ctx.create_module(module_name);
         let builder = ctx.create_builder();
 
@@ -62,6 +70,7 @@ impl<'ctx> Codegen<'ctx> {
 
         let cg = Codegen {
             ctx,
+            symbols,
             module,
             builder,
             vars: HashMap::new(),
@@ -71,6 +80,17 @@ impl<'ctx> Codegen<'ctx> {
         };
         cg.declare_runtime_functions();
         cg
+    }
+
+    fn mangle(&self, sym: SymbolId, args: &[MonoTy]) -> String {
+        let mut s = format!("{}#{}", self.sym_name(sym), sym.index());
+        if !args.is_empty() {
+            let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+            s.push('<');
+            s.push_str(&args.join(","));
+            s.push('>');
+        }
+        s
     }
 
     fn codegen(&mut self, stmts: Vec<Located<MonoStmt>>) -> Result<()> {
@@ -87,24 +107,16 @@ impl<'ctx> Codegen<'ctx> {
         match &stmt.node {
             MonoStmt::Expr(_) => (),
             MonoStmt::Function(f) => {
-                if self.module.get_function(&f.name.node).is_some() {
-                    return err!(
-                        ErrorKind::DuplicateName,
-                        f.name.loc,
-                        format!(
-                            "`{}` is already defined, scoping is not implemented yet",
-                            f.name.node
-                        )
-                    );
-                }
                 let param_types: Vec<_> = f
-                    .param_types
+                    .sig
+                    .params
                     .iter()
                     .map(|t| self.llvm_type_of(t).into())
                     .collect();
-                let fn_ty = self.llvm_type_of(&f.ret_ty).fn_type(&param_types, false);
+                let fn_ty = self.llvm_type_of(&f.sig.ret).fn_type(&param_types, false);
 
-                self.module.add_function(&f.name.node, fn_ty, None);
+                self.module
+                    .add_function(&self.mangle(f.sym, &f.sig.params), fn_ty, None);
             }
             MonoStmt::Block(stmts) => {
                 for s in stmts {
@@ -121,13 +133,8 @@ impl<'ctx> Codegen<'ctx> {
                 self.codegen_expr(&expr.at(stmt.loc))?;
             }
 
-            MonoStmt::Function(MonoFunction {
-                name,
-                body,
-                param_types: _,
-                ret_ty: _,
-            }) => {
-                self.codegen_function(name, body, stmt.loc)?;
+            MonoStmt::Function(MonoFunction { sym, body, sig }) => {
+                self.codegen_function(sym, sig.params, body, stmt.loc)?;
             }
 
             MonoStmt::Block(stmts) => {
@@ -141,13 +148,14 @@ impl<'ctx> Codegen<'ctx> {
 
     fn codegen_function(
         &mut self,
-        name: Located<String>,
+        sym: SymbolId,
+        args: Vec<MonoTy>,
         body: Located<MonoExpr>,
         loc: Loc,
     ) -> Result<()> {
         let func_val = self
             .module
-            .get_function(&name.node)
+            .get_function(&self.mangle(sym, &args))
             .expect("function should have been declared in the first codegen pass");
 
         let saved_vars = std::mem::take(&mut self.vars);
@@ -175,17 +183,18 @@ impl<'ctx> Codegen<'ctx> {
             loc,
         } = expr;
         match kind {
-            MonoExprKind::Lit(v) => Ok(self.codegen_literal(v, *loc)),
+            MonoExprKind::Lit(v) => self.codegen_literal(v, *loc),
 
-            MonoExprKind::Ident(name) => Ok(self.codegen_ident(name, *loc)),
+            MonoExprKind::Ident(sym) => Ok(self.codegen_ident(*sym, *loc)),
 
+            MonoExprKind::Instance(_) => todo!(),
             MonoExprKind::Param(i) => Ok(self.codegen_param(*i, *loc)),
 
             MonoExprKind::LetIn {
-                let_name,
+                let_sym: let_name,
                 let_value,
                 in_body,
-            } => self.codegen_let_in(let_name, let_value, in_body, *loc),
+            } => self.codegen_let_in(*let_name, let_value, in_body, *loc),
 
             MonoExprKind::Unary { op, expr } => {
                 let val = self.codegen_expr(expr)?;
@@ -215,12 +224,12 @@ impl<'ctx> Codegen<'ctx> {
             MonoExprKind::Tail(expr) => self.codegen_tail(expr, *loc),
 
             MonoExprKind::Lambda { .. } => todo!(),
-            MonoExprKind::Member { .. } => todo!(),
+            MonoExprKind::Path { .. } => todo!(),
         }
     }
 
-    fn codegen_literal(&self, lit: &Lit, loc: Loc) -> BasicValueEnum<'ctx> {
-        match lit {
+    fn codegen_literal(&self, lit: &Lit, loc: Loc) -> Result<BasicValueEnum<'ctx>> {
+        Ok(match lit {
             Lit::Bool(b) => self.ctx.bool_type().const_int(u64::from(*b), false).into(),
             Lit::Float(f) => self.ctx.f64_type().const_float(*f).into(),
             Lit::Int(n) => self
@@ -232,10 +241,12 @@ impl<'ctx> Codegen<'ctx> {
                 let bytes = s.as_bytes();
                 let len = bytes.len() as u64;
 
-                let array_type = self.ctx.i8_type().array_type(
-                    u32::try_from(len).unwrap_or_ice(loc, "string length exceeds u32::MAX"),
-                    // TODO: make this an error, not ice
-                );
+                let array_type =
+                    self.ctx
+                        .i8_type()
+                        .array_type(u32::try_from(len).map_err(|_| {
+                            error!(ErrorKind::Overflow, loc, "string length exceeds u32::MAX")
+                        })?);
                 let array_global = self.module.add_global(array_type, None, "str_lit");
                 let array_val = self.ctx.const_string(bytes, false);
                 array_global.set_initializer(&array_val);
@@ -250,13 +261,14 @@ impl<'ctx> Codegen<'ctx> {
                 struct_const.into()
             }
             Lit::Unit => self.ctx.struct_type(&[], false).const_zero().into(),
-        }
+        })
     }
 
-    fn codegen_ident(&self, name: &str, loc: Loc) -> BasicValueEnum<'ctx> {
+    fn codegen_ident(&self, sym: SymbolId, loc: Loc) -> BasicValueEnum<'ctx> {
+        let name = self.sym_name(sym);
         let (slot, ty) = *self
             .vars
-            .get(name)
+            .get(&sym)
             .unwrap_or_ice(loc, format!("unbound identifier `{name}` in codegen"));
         self.builder
             .build_load(ty, slot, name)
@@ -279,26 +291,22 @@ impl<'ctx> Codegen<'ctx> {
 
     fn codegen_let_in(
         &mut self,
-        let_name: &Located<String>,
+        let_sym: SymbolId,
         let_value: &Located<MonoExpr>,
         in_body: &Located<MonoExpr>,
         loc: Loc,
     ) -> Result<BasicValueEnum<'ctx>> {
         let val = self.codegen_expr(let_value)?;
         let ty = self.llvm_type_of(&let_value.node.ty);
-        let slot = self.build_entry_alloca(&let_name.node, ty, loc);
+        let let_name = self.sym_name(let_sym).to_string();
+        let slot = self.build_entry_alloca(&let_name, ty, loc);
         self.builder
             .build_store(slot, val)
             .unwrap_or_ice(loc, "build_store failed");
 
-        let old = self.vars.insert(let_name.node.clone(), (slot, ty));
+        self.vars.insert(let_sym, (slot, ty));
         let result = self.codegen_expr(in_body);
-        if let Some(prev) = old {
-            self.vars.insert(let_name.node.clone(), prev);
-        } else {
-            self.vars.remove(&let_name.node);
-        }
-
+        self.vars.remove(&let_sym);
         result
     }
 
@@ -538,7 +546,7 @@ impl<'ctx> Codegen<'ctx> {
                     let func = self
                         .module
                         .get_function("str_eq")
-                        .unwrap_or_ice(loc, "runtime function `str_concat` isn't declared");
+                        .unwrap_or_ice(loc, "runtime function `str_eq` isn't declared");
                     let call = self
                         .builder
                         .build_call(func, &[lhs.into(), rhs.into()], "streq")
@@ -553,20 +561,43 @@ impl<'ctx> Codegen<'ctx> {
         }
     }
 
+    fn resolve_callee(
+        &self,
+        function: &Located<MonoExpr>,
+        args: &[Located<MonoExpr>],
+        loc: Loc,
+    ) -> FunctionValue<'ctx> {
+        match &function.node.kind {
+            MonoExprKind::Instance(instance) => {
+                let name = self.mangle(instance.sym, &instance.args);
+                self.module
+                    .get_function(&name)
+                    .unwrap_or_ice(loc, "function instance `{name}` was never declared")
+            }
+            MonoExprKind::Ident(sym) => {
+                let arg_tys: Vec<_> = args.iter().map(|a| a.node.ty.clone()).collect();
+                self.module
+                    .get_function(&self.mangle(*sym, &arg_tys))
+                    .or_else(|| self.module.get_function(self.sym_name(*sym)))
+                    .unwrap_or_ice(
+                        loc,
+                        format!(
+                            "function `{}` was not declared and is not a runtime function",
+                            self.sym_name(*sym)
+                        ),
+                    )
+            }
+            _ => todo!("closures"),
+        }
+    }
+
     fn codegen_call(
         &mut self,
         function: &Located<MonoExpr>,
         args: &Vec<Located<MonoExpr>>,
         loc: Loc,
     ) -> Result<BasicValueEnum<'ctx>> {
-        let MonoExprKind::Ident(name) = &function.node.kind else {
-            todo!("closures")
-        };
-
-        let func_val = self.module.get_function(name).unwrap_or_ice(
-            loc,
-            "checker should have rejected this call to an undeclared function",
-        );
+        let func_val = self.resolve_callee(function, args, loc);
 
         let mut arg_vals = Vec::with_capacity(args.len());
         for a in args {
@@ -887,7 +918,9 @@ impl<'ctx> Codegen<'ctx> {
 
         self.module.add_function(
             "int_pow",
-            self.ctx.i64_type().fn_type(&[i64_ty.into()], false),
+            self.ctx
+                .i64_type()
+                .fn_type(&[i64_ty.into(), i64_ty.into()], false),
             None,
         );
     }
@@ -898,5 +931,9 @@ impl<'ctx> Codegen<'ctx> {
             Loc::zero(),
         );
         self.module
+    }
+
+    fn sym_name(&self, sym: SymbolId) -> &str {
+        &self.symbols[sym].node
     }
 }

@@ -1,31 +1,27 @@
-use crate::{
-    checker::{InferCtx, Scheme},
-    model::Ty,
-};
+use crate::{checker::Scheme, model::Ty, resolver::SymbolId};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub struct TyEnv {
-    pub bindings: HashMap<String, Scheme>,
+    pub bindings: HashMap<SymbolId, Scheme>,
     pub parent: Option<Rc<RefCell<Self>>>,
 }
 
 impl TyEnv {
-    pub fn root(_ctx: &mut InferCtx) -> Rc<RefCell<Self>> {
+    pub fn root(builtins: &HashMap<&'static str, SymbolId>) -> Rc<RefCell<Self>> {
         let mut bindings = HashMap::new();
 
         bindings.insert(
-            "println".to_string(),
+            builtins["print"],
             Scheme::mono(Ty::Arrow {
                 param: Box::new(Ty::Str),
-                ret: Box::new(Ty::Str),
+                ret: Box::new(Ty::Unit),
             }),
         );
-
         bindings.insert(
-            "print".to_string(),
+            builtins["println"],
             Scheme::mono(Ty::Arrow {
                 param: Box::new(Ty::Str),
-                ret: Box::new(Ty::Str),
+                ret: Box::new(Ty::Unit),
             }),
         );
 
@@ -45,18 +41,18 @@ impl TyEnv {
         }))
     }
 
-    pub fn get(&self, name: &str) -> Option<Scheme> {
+    pub fn get(&self, sym: SymbolId) -> Option<Scheme> {
         self.bindings
-            .get(name)
+            .get(&sym)
             .cloned()
-            .or_else(|| self.parent.as_ref().and_then(|p| p.borrow().get(name)))
+            .or_else(|| self.parent.as_ref().and_then(|p| p.borrow().get(sym)))
     }
 
-    pub fn set(&mut self, name: String, scheme: Scheme) {
-        self.bindings.insert(name, scheme);
+    pub fn set(&mut self, sym: SymbolId, scheme: Scheme) {
+        self.bindings.insert(sym, scheme);
     }
 
-    pub fn set_mono(&mut self, name: String, ty: Ty) {
-        self.set(name, Scheme::mono(ty));
+    pub fn set_mono(&mut self, sym: SymbolId, ty: Ty) {
+        self.set(sym, Scheme::mono(ty));
     }
 }
