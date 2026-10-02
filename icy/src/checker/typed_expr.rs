@@ -1,9 +1,8 @@
-use std::{path::Path, rc::Rc};
-
 use crate::{
     model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
     resolver::SymbolId,
 };
+use std::{path::Path, rc::Rc};
 
 #[derive(Clone, Debug)]
 pub struct TypedExpr {
@@ -43,4 +42,10 @@ pub enum TypedExprKind {
         module: Rc<Path>,
         item: Located<String>,
     },
+}
+
+impl TypedExpr {
+    pub fn new(kind: TypedExprKind, ty: Ty) -> Self {
+        Self { kind, ty }
+    }
 }

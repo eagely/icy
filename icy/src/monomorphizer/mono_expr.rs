@@ -64,9 +64,3 @@ pub enum MonoExprKind {
         item: Located<String>,
     },
 }
-
-impl MonoExpr {
-    pub const fn new(kind: MonoExprKind, ty: MonoTy) -> Self {
-        Self { kind, ty }
-    }
-}

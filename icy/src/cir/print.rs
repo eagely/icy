@@ -1,0 +1,165 @@
+use crate::{
+    cir::{CirExpr, CirExprKind, CirFunction, CirStmt},
+    model::Located,
+    resolver::SymbolId,
+};
+use index_vec::IndexVec;
+use std::fmt::{self, Display, Formatter};
+
+type Symbols = IndexVec<SymbolId, Located<String>>;
+
+pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
+
+fn write_sym(f: &mut Formatter<'_>, syms: &Symbols, id: SymbolId) -> fmt::Result {
+    write!(f, "{}#{}", syms[id].node, id.index())
+}
+
+fn write_stmt(f: &mut Formatter<'_>, syms: &Symbols, stmt: &CirStmt, depth: usize) -> fmt::Result {
+    let pad = "  ".repeat(depth);
+    match stmt {
+        CirStmt::Expr(expr) => {
+            write!(f, "{pad}")?;
+            write_expr(f, syms, expr, depth, 0)?;
+            writeln!(f)
+        }
+        CirStmt::Block(stmts) => {
+            writeln!(f, "{pad}impure {{")?;
+            for inner in stmts {
+                write_stmt(f, syms, &inner.node, depth + 1)?;
+            }
+            writeln!(f, "{pad}}}")
+        }
+        CirStmt::Function(CirFunction { sym, sig, body }) => {
+            write!(f, "{pad}")?;
+            write_sym(f, syms, *sym)?;
+            write!(f, " :")?;
+            for param in &sig.params {
+                write!(f, " {param} ->")?;
+            }
+            writeln!(f, " {}", sig.ret)?;
+
+            write!(f, "{pad}")?;
+            write_sym(f, syms, *sym)?;
+            write!(f, " = ")?;
+            write_expr(f, syms, &body.node, depth, 0)?;
+            writeln!(f)
+        }
+    }
+}
+
+fn write_expr(
+    f: &mut Formatter<'_>,
+    syms: &Symbols,
+    expr: &CirExpr,
+    depth: usize,
+    nesting: usize,
+) -> fmt::Result {
+    let paren = nesting > 0;
+    if paren {
+        write!(f, "(")?;
+    }
+
+    match &expr.kind {
+        CirExprKind::Lit(lit) => write!(f, "{lit}")?,
+        CirExprKind::Ident(sym) => write_sym(f, syms, *sym)?,
+        CirExprKind::Param(index) => write!(f, "param{index}")?,
+        CirExprKind::List { elements } => {
+            write!(f, "[")?;
+            for (i, element) in elements.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write_expr(f, syms, &element.node, depth, 0)?;
+            }
+            write!(f, "]")?;
+        }
+        CirExprKind::Unary { op, expr: inner } => {
+            write!(f, "{op}")?;
+            write_expr(f, syms, &inner.node, depth, 1)?;
+        }
+        CirExprKind::Binary { left, op, right } => {
+            write_expr(f, syms, &left.node, depth, 1)?;
+            write!(f, " {op} ")?;
+            write_expr(f, syms, &right.node, depth, 1)?;
+        }
+        CirExprKind::Call { function, args } => {
+            write_expr(f, syms, &function.node, depth, 1)?;
+            for arg in args {
+                write!(f, " ")?;
+                write_expr(f, syms, &arg.node, depth, 1)?;
+            }
+        }
+        CirExprKind::If {
+            branches,
+            otherwise,
+        } => {
+            for (i, (condition, body)) in branches.iter().enumerate() {
+                write!(f, "{}", if i == 0 { "if " } else { " elif " })?;
+                write_expr(f, syms, &condition.node, depth, 0)?;
+                write!(f, " then ")?;
+                write_expr(f, syms, &body.node, depth, 0)?;
+            }
+            write!(f, " else ")?;
+            write_expr(f, syms, &otherwise.node, depth, 0)?;
+        }
+        CirExprKind::ExhaustiveMatch { branches } => {
+            let pad = "  ".repeat(depth + 1);
+            write!(f, "match")?;
+            for (condition, body) in branches {
+                write!(f, "\n{pad}| ")?;
+                write_expr(f, syms, &condition.node, depth + 1, 0)?;
+                write!(f, " => ")?;
+                write_expr(f, syms, &body.node, depth + 1, 0)?;
+            }
+        }
+        CirExprKind::LetIn {
+            let_sym,
+            let_value,
+            in_body,
+        } => {
+            write!(f, "let ")?;
+            write_sym(f, syms, *let_sym)?;
+            write!(f, " = ")?;
+            write_expr(f, syms, &let_value.node, depth, 0)?;
+            write!(f, " in ")?;
+            write_expr(f, syms, &in_body.node, depth, 0)?;
+        }
+        CirExprKind::IsNil(inner) => {
+            write!(f, "isnil ")?;
+            write_expr(f, syms, &inner.node, depth, 1)?;
+        }
+        CirExprKind::Head(inner) => {
+            write!(f, "head ")?;
+            write_expr(f, syms, &inner.node, depth, 1)?;
+        }
+        CirExprKind::Tail(inner) => {
+            write!(f, "tail ")?;
+            write_expr(f, syms, &inner.node, depth, 1)?;
+        }
+        CirExprKind::Lambda { body, .. } => {
+            write!(f, "\\_ $ ")?;
+            write_expr(f, syms, &body.node, depth, 0)?;
+        }
+        CirExprKind::Path { module, item } => {
+            write!(f, "{}.{}", module.display(), item.node)?;
+        }
+    }
+
+    write!(f, " : {}", expr.ty)?;
+    if paren {
+        write!(f, ")")?;
+    }
+    Ok(())
+}
+
+impl Display for Pretty<'_, CirStmt> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write_stmt(f, self.1, self.0, 0)
+    }
+}
+
+impl Display for Pretty<'_, CirExpr> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write_expr(f, self.1, self.0, 0, 0)
+    }
+}

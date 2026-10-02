@@ -1,9 +1,8 @@
-use std::{path::Path, rc::Rc};
-
 use crate::{
     model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
     resolver::SymbolId,
 };
+use std::{path::Path, rc::Rc};
 
 #[derive(Debug, Clone)]
 pub struct CirExpr {

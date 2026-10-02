@@ -1,4 +1,5 @@
 mod ids;
+mod print;
 mod resolved_clause;
 mod resolved_expr;
 mod resolved_stmt;
@@ -7,11 +8,12 @@ mod signature;
 mod symbol;
 
 pub use ids::SymbolId;
+pub use print::Pretty;
 pub use resolved_clause::ResolvedClause;
 pub use resolved_expr::ResolvedExpr;
 pub use resolved_stmt::{ResolvedFunction, ResolvedStmt};
 pub use signature::Signature;
-pub use symbol::SymbolKind;
+pub use symbol::Symbol;
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
@@ -50,7 +52,7 @@ pub fn resolve(
     let builtins = BUILTINS
         .iter()
         .map(|&name| {
-            let sym = resolver.insert(name.to_string(), SymbolKind::Function, Loc::zero(), true);
+            let sym = resolver.insert(name.to_string(), Symbol::Function, Loc::zero(), true);
             (name, sym)
         })
         .collect();
@@ -71,7 +73,7 @@ pub fn resolve(
 }
 
 struct SymbolInfo {
-    kind: SymbolKind,
+    kind: Symbol,
     public: bool,
 }
 
@@ -206,7 +208,7 @@ impl Resolver<'_> {
                     }
                     self.define(
                         name,
-                        SymbolKind::Module {
+                        Symbol::Module {
                             path: path.node.clone(),
                         },
                         *public,
@@ -221,7 +223,7 @@ impl Resolver<'_> {
                             format!("The function `{}` has mismatched clause arities", name.node)
                         );
                     }
-                    self.define(name, SymbolKind::Function, at_root)?;
+                    self.define(name, Symbol::Function, at_root)?;
                 }
                 UnresolvedStmt::FunctionDeclaration { name, signature } => {
                     if declared.contains_key(&name.node) {
@@ -239,7 +241,7 @@ impl Resolver<'_> {
 
         for (name, decl) in &declared {
             match self.scopes[self.current].get(name) {
-                Some(id) if matches!(self.info[&id].kind, SymbolKind::Function) => {}
+                Some(id) if matches!(self.info[&id].kind, Symbol::Function) => {}
                 Some(id) => {
                     return err!(
                         ErrorKind::DuplicateName,
@@ -276,7 +278,7 @@ impl Resolver<'_> {
 
         let sym = self.lookup(head)?;
         let module = match &self.info[&sym].kind {
-            SymbolKind::Module { path } => path.clone(),
+            Symbol::Module { path } => path.clone(),
             other => {
                 return err!(
                     ErrorKind::UnsupportedExpr,
@@ -324,7 +326,7 @@ impl Resolver<'_> {
     fn bind_names(&mut self, names: Vec<Located<String>>) -> HashMap<String, SymbolId> {
         let mut ids = HashMap::with_capacity(names.len());
         for name in names {
-            let id = self.insert(name.node.clone(), SymbolKind::Param, name.loc, false);
+            let id = self.insert(name.node.clone(), Symbol::Param, name.loc, false);
             ids.insert(name.node, id);
         }
         ids
@@ -342,7 +344,7 @@ impl Resolver<'_> {
         out
     }
 
-    fn insert(&mut self, name: String, kind: SymbolKind, loc: Loc, public: bool) -> SymbolId {
+    fn insert(&mut self, name: String, kind: Symbol, loc: Loc, public: bool) -> SymbolId {
         let scope = self.current;
         let id = self.names.push(name.clone().at(loc));
         self.info.insert(id, SymbolInfo { kind, public });
@@ -350,12 +352,10 @@ impl Resolver<'_> {
         id
     }
 
-    fn define(&mut self, name: &Located<String>, kind: SymbolKind, public: bool) -> Result<()> {
+    fn define(&mut self, name: &Located<String>, kind: Symbol, public: bool) -> Result<()> {
         if let Some(existing) = self.scopes[self.current].get(&name.node) {
             let hint = match (&self.info[&existing].kind, &kind) {
-                (SymbolKind::Function, SymbolKind::Function) => {
-                    " (clauses of a function must be adjacent)"
-                }
+                (Symbol::Function, Symbol::Function) => " (clauses of a function must be adjacent)",
                 _ => "",
             };
             return err!(

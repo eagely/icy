@@ -2,6 +2,7 @@ mod constraint;
 mod exhaustiveness;
 mod generic_signature;
 mod infer_ctx;
+mod print;
 mod scheme;
 mod ty_env;
 mod typed_clause;
@@ -11,6 +12,7 @@ mod typed_stmt;
 pub use constraint::Constraint;
 pub use generic_signature::GenericSignature;
 pub use infer_ctx::InferCtx;
+pub use print::Pretty;
 pub use scheme::Scheme;
 pub use ty_env::TyEnv;
 pub use typed_clause::TypedClause;
@@ -701,7 +703,7 @@ impl Checker {
                 (TypedExprKind::Path { module, item }, ty)
             }
         };
-        Ok(TypedExpr { kind, ty }.at(expr.loc))
+        Ok(TypedExpr::new(kind, ty).at(expr.loc))
     }
 
     fn infer_stmt(&mut self, stmt: Located<ResolvedStmt>) -> Result<Option<Located<TypedStmt>>> {

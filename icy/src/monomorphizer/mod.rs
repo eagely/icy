@@ -2,11 +2,13 @@ mod concrete_signature;
 mod mono_expr;
 mod mono_stmt;
 mod mono_ty;
+mod print;
 
 pub use concrete_signature::ConcreteSignature;
 pub use mono_expr::{Instance, MonoExpr, MonoExprKind};
 pub use mono_stmt::{MonoFunction, MonoStmt};
 pub use mono_ty::MonoTy;
+pub use print::Pretty;
 
 use crate::{
     checker::GenericSignature,

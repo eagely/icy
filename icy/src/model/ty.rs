@@ -212,7 +212,7 @@ impl Display for Ty {
             Self::Action { ret } => write!(f, "Action<{ret}>"),
             Self::List { elements } => write!(f, "List<{elements}>"),
             Self::Module { path } => write!(f, "Module<{path:?}>"),
-            Self::Var(_) => write!(f, "a generic type"),
+            Self::Var(_) => write!(f, "'t"),
         }
     }
 }

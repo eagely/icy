@@ -121,8 +121,10 @@ impl Modules {
         let tokens = lexer::lex(&source)?;
         let mut stmts = parser::parse(tokens)?;
 
-        dbg!(&stmts);
-
+        println!("AST:");
+        stmts
+            .iter()
+            .for_each(|s| print!("{}", parser::Pretty(&s.node)));
         let mut ty_deps = HashMap::new();
         for stmt in &mut stmts {
             if let UnresolvedStmt::Use {
@@ -140,16 +142,40 @@ impl Modules {
 
         let resolved = resolver::resolve(stmts, &mut self.symbols)?;
 
+        println!();
+        println!("Resolved AST:");
+        resolved
+            .ast
+            .iter()
+            .for_each(|s| print!("{}", resolver::Pretty(&s.node, &self.symbols)));
         let result = checker::check(resolved, &self.symbols, ty_deps);
         for w in &result.warnings {
             println!("{w}");
         }
         let stmts = result.stmts?;
+
+        println!();
+        println!("Checked AST:");
+        stmts
+            .iter()
+            .for_each(|s| print!("{}", checker::Pretty(&s.node, &self.symbols)));
         let ty_exports = Rc::new(result.exports);
 
         let cir_stmts = cir::lower(stmts, &self.symbols);
 
+        println!();
+        println!("Core AST:");
+        cir_stmts
+            .iter()
+            .for_each(|s| print!("{}", cir::Pretty(&s.node, &self.symbols)));
+
         let mono_stmts = monomorphizer::monomorphize(cir_stmts, &self.symbols);
+
+        println!();
+        println!("Mono AST:");
+        mono_stmts
+            .iter()
+            .for_each(|s| print!("{}", monomorphizer::Pretty(&s.node, &self.symbols)));
 
         self.in_progress.remove(&path);
         self.program.extend(mono_stmts);

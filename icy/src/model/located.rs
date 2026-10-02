@@ -1,5 +1,5 @@
 use crate::model::Loc;
-use std::fmt::{self, Debug, Display, Formatter};
+use std::fmt::{self, Display, Formatter};
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub struct Located<T> {

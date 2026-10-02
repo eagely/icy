@@ -1,9 +1,10 @@
 mod cir_expr;
 mod cir_stmt;
+mod print;
 
 pub use cir_expr::{CirExpr, CirExprKind};
 pub use cir_stmt::{CirFunction, CirStmt};
-use index_vec::IndexVec;
+pub use print::Pretty;
 
 use crate::{
     checker::{GenericSignature, TypedClause, TypedExpr, TypedExprKind, TypedFunction, TypedStmt},
@@ -11,6 +12,7 @@ use crate::{
     model::{BinOp, Lit, Loc, Located, LocatedExt as _, Pat, Ty, UnaryOp},
     resolver::SymbolId,
 };
+use index_vec::IndexVec;
 
 pub fn lower(
     stmts: Vec<Located<TypedStmt>>,

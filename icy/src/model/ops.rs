@@ -25,6 +25,16 @@ pub enum BinOp {
     Le,
 }
 
+impl Display for UnaryOp {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Self::Not => "!",
+            Self::Neg => "-",
+        };
+        write!(f, "{s}")
+    }
+}
+
 impl Display for BinOp {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let s = match self {

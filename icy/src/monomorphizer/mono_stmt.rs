@@ -14,6 +14,6 @@ pub enum MonoStmt {
 #[derive(Debug)]
 pub struct MonoFunction {
     pub sym: SymbolId,
-    pub body: Located<MonoExpr>,
     pub sig: ConcreteSignature,
+    pub body: Located<MonoExpr>,
 }

@@ -1,7 +1,9 @@
+foo "Hello" y = "Goodbye";
 foo x y = x + y;
-foo 1 2;
+println (foo "Hello" "aldearndt");
 println (foo "hello" "world");
-foo 1.0 1.2;
+add : Int Int Int;
+add x y = x + y;
 
 impure {
 	foo x y = y + x;

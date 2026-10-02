@@ -1,11 +1,13 @@
 mod clause;
 mod precedence;
+mod print;
 mod unresolved_expr;
 mod unresolved_pat;
 mod unresolved_stmt;
 
 pub use clause::Clause;
 pub use precedence::Precedence;
+pub use print::Pretty;
 pub use unresolved_expr::UnresolvedExpr;
 pub use unresolved_pat::UnresolvedPat;
 pub use unresolved_stmt::UnresolvedStmt;

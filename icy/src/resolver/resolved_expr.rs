@@ -15,6 +15,7 @@ pub enum ResolvedExpr {
         op: Located<BinOp>,
         right: Box<Located<Self>>,
     },
+
     Call {
         function: Box<Located<Self>>,
         arg: Box<Located<Self>>,
