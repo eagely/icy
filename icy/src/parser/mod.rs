@@ -19,7 +19,7 @@ use crate::{
     model::{BinOp, Lit, Loc, Located, LocatedExt as _, Ty, TyVar, UnaryOp},
     resolver::Signature,
 };
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, path::PathBuf};
 
 macro_rules! try_consume {
     ($self:expr, $kind:path) => {
@@ -213,10 +213,7 @@ impl Parser {
         let loc = loc.merge(name.loc);
 
         Ok(UnresolvedStmt::Use {
-            path: Located {
-                node: Rc::from(path.as_path()),
-                loc,
-            },
+            path: Located { node: path, loc },
             name,
             public,
         }

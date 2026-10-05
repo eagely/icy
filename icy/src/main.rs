@@ -9,94 +9,111 @@ mod monomorphizer;
 mod parser;
 mod resolver;
 
-use crate::{diagnostics::ErrorKind, model::Loc, modules::Modules};
+use crate::{model::Stage, modules::Modules};
+use clap::{CommandFactory, Parser};
 use diagnostics::Result;
 use std::{
-    env::args,
-    fs::read_dir,
+    io::IsTerminal as _,
     path::{Path, PathBuf},
-    process::ExitCode,
-    rc::Rc,
+    process::{Command, ExitCode},
 };
 
-fn main() -> ExitCode {
-    let args: Vec<String> = args().collect();
+#[derive(Parser, Debug)]
+#[command(version, about, long_about = None, after_help = "\
+Examples:
+  icy main.icy                        compile only
+  icy main.icy --run                  compile and run
+  icy a.icy b.icy --run               compile and run each file separately
+  icy main.icy --dump checker,mono    print intermediate representations
+  icy main.icy --dump all --run       print every intermediate representation, then run"
+)]
+struct Args {
+    /// Source files to compile
+    #[arg(required = true, value_name = "FILE")]
+    inputs: Vec<PathBuf>,
 
-    if args.len() > 1 {
-        let path: Rc<Path> = Rc::from(PathBuf::from(&args[1]).as_path());
-        if path.is_file() {
-            return run_file(&path);
-        }
-        eprintln!("Error: {path:?} is not a file.");
-        return ExitCode::FAILURE;
-    }
+    /// Print intermediate representatons to stderr
+    #[arg(long, short, value_enum, value_delimiter = ',')]
+    dump: Vec<Stage>,
 
-    test()
+    /// Run each executable after compiling it
+    #[arg(long, short)]
+    run: bool,
+
+    /// Suppress status messages and warnings
+    #[arg(long, short)]
+    quiet: bool,
 }
 
-fn run_file(path: &Rc<Path>) -> ExitCode {
-    match run(path.clone()) {
-        Ok(out) => {
-            println!("\x1b[32mSUCCESS\x1b[0m {path:?} compiled to {out:?}.");
-            ExitCode::SUCCESS
+fn main() -> ExitCode {
+    Args::command().debug_assert();
+    let args = Args::parse();
+    let dump = args.dump.iter().fold(0u8, |mask, s| mask | u8::from(*s));
+    let dumping = !args.dump.is_empty();
+    let mut failed = false;
+
+    for (i, input) in args.inputs.into_iter().enumerate() {
+        if i > 0 && (dumping || args.run) {
+            eprintln!();
+        }
+
+        let out = match compile_file(&input, dump, args.quiet) {
+            Ok(out) => out,
+            Err(e) => {
+                eprintln!("{e}");
+                failed = true;
+                continue;
+            }
+        };
+
+        if args.run {
+            if dumping && !args.quiet {
+                eprintln!();
+            }
+            if run(&out, args.quiet) != ExitCode::SUCCESS {
+                failed = true;
+            }
+        }
+    }
+
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run(file: &Path, quiet: bool) -> ExitCode {
+    if !quiet {
+        if std::io::stderr().is_terminal() {
+            eprintln!("\x1b[1;36mRunning\x1b[0m `{}`", file.display());
+        } else {
+            eprintln!("Running `{}`", file.display());
+        }
+    }
+
+    match Command::new(file).status() {
+        Ok(status) => {
+            if let Some(code) = status.code() {
+                ExitCode::from(code as u8)
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    if let Some(sig) = status.signal() {
+                        return ExitCode::from((128 + sig) as u8);
+                    }
+                }
+                ExitCode::FAILURE
+            }
         }
         Err(e) => {
-            eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}");
+            eprintln!("could not run {}: {e}", file.display());
             ExitCode::FAILURE
         }
     }
 }
 
-fn test() -> ExitCode {
-    let tests = match read_dir("tests") {
-        Ok(entries) => entries,
-        Err(e) => {
-            eprintln!("Error: Failed to read the tests directory: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let mut failed_tests = Vec::new();
-
-    for test in tests {
-        let path: Rc<Path> = match test {
-            Ok(entry) => Rc::from(entry.path().as_path()),
-            Err(e) => {
-                eprintln!("Error while instantiating test: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-
-        match run(path.clone()) {
-            Ok(_) => println!("\x1b[32mSUCCESS\x1b[0m {path:?} compiled successfully."),
-            Err(e) => {
-                eprintln!("\x1b[31mFAILED\x1b[0m {path:?} failed with error: {e}");
-                failed_tests.push(path);
-            }
-        }
-    }
-
-    if !failed_tests.is_empty() {
-        eprintln!("The following tests failed:");
-        for test in failed_tests {
-            eprintln!("- {test:?}");
-        }
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
-}
-
-fn run(path: Rc<Path>) -> Result<PathBuf> {
-    let modules = Modules::new();
-    let out_dir = Path::new("target/icy-out");
-    std::fs::create_dir_all(out_dir).map_err(|e| {
-        crate::error!(
-            ErrorKind::IoError,
-            Loc::zero(),
-            format!("Could not create output directory: {e}")
-        )
-    })?;
-    let out_path = out_dir.join(path.file_stem().unwrap_or_default());
-
-    modules.compile(path, &out_path)
+fn compile_file(path: &Path, dump: u8, quiet: bool) -> Result<PathBuf> {
+    Modules::new(dump, quiet).compile(path, Path::new("target/icy-out"))
 }

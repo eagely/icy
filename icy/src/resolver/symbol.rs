@@ -1,9 +1,9 @@
-use std::{path::Path, rc::Rc};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub enum Symbol {
     Function,
-    Module { path: Rc<Path> },
+    Module { path: PathBuf },
     Param,
 }
 

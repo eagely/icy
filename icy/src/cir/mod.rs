@@ -27,7 +27,7 @@ struct Cir<'sym> {
 }
 
 impl<'sym> Cir<'sym> {
-    pub fn new(symbols: &'sym IndexVec<SymbolId, Located<String>>) -> Self {
+    pub const fn new(symbols: &'sym IndexVec<SymbolId, Located<String>>) -> Self {
         Self { symbols }
     }
     fn name(&self, sym: SymbolId) -> &str {
@@ -210,7 +210,7 @@ impl<'sym> Cir<'sym> {
 
         for (i, p) in clause.patterns.into_iter().enumerate() {
             let scrutinee = CirExpr::new(CirExprKind::Param(i), param_types[i].clone()).at(p.loc);
-            self.compile_pattern(p, scrutinee, &mut conjuncts, &mut bindings);
+            Self::compile_pattern(p, scrutinee, &mut conjuncts, &mut bindings);
         }
 
         let cond = conjuncts.into_iter().reduce(and).unwrap_or_else(|| {
@@ -236,7 +236,6 @@ impl<'sym> Cir<'sym> {
     }
 
     fn compile_pattern(
-        &self,
         pat: Located<Pat>,
         scrutinee: Located<CirExpr>,
         conjuncts: &mut Vec<Located<CirExpr>>,
@@ -274,8 +273,8 @@ impl<'sym> Cir<'sym> {
                 let tail_expr =
                     CirExpr::new(CirExprKind::Tail(Box::new(scrutinee)), list_ty).at(loc);
 
-                self.compile_pattern(*x, head_expr, conjuncts, bindings);
-                self.compile_pattern(*xs, tail_expr, conjuncts, bindings);
+                Self::compile_pattern(*x, head_expr, conjuncts, bindings);
+                Self::compile_pattern(*xs, tail_expr, conjuncts, bindings);
             }
             Pat::Group { patterns } => {
                 let mut first_bindings = None;
@@ -285,7 +284,7 @@ impl<'sym> Cir<'sym> {
                     .map(|alt| {
                         let mut sub_conjuncts = Vec::new();
                         let mut sub_bindings = Vec::new();
-                        self.compile_pattern(
+                        Self::compile_pattern(
                             alt,
                             scrutinee.clone(),
                             &mut sub_conjuncts,

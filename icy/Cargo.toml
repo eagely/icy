@@ -3,7 +3,7 @@ name = "icy"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
-description = "LLVM compiler for the Icy programming language"
+description = "The Icy compiler"
 readme.workspace = true
 repository.workspace = true
 license-file.workspace = true
@@ -18,3 +18,4 @@ cargo = "warn"
 [dependencies]
 inkwell = { version = "0.10.0", features = ["llvm22-1"] }
 index_vec = "0.1.4"
+clap = { version = "4.6.7", features = ["derive"] }

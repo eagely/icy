@@ -61,7 +61,7 @@ pub fn resolve(
     let private = resolver.scopes[root]
         .names
         .values()
-        .filter(|&id| !resolver.info[&id].public)
+        .filter(|&id| !resolver.info[id].public)
         .map(|id| resolver.names[*id].node.clone())
         .collect();
 
@@ -184,7 +184,7 @@ impl Resolver<'_> {
                     .map(|e| self.resolve_expr(e))
                     .collect::<Result<Vec<_>>>()?,
             },
-            UnresolvedExpr::Path { segments, item } => self.resolve_path(segments, item, loc)?,
+            UnresolvedExpr::Path { segments, item } => self.resolve_path(&segments, item, loc)?,
         }
         .at(loc))
     }
@@ -267,8 +267,8 @@ impl Resolver<'_> {
     }
 
     fn resolve_path(
-        &mut self,
-        segments: Vec<Located<String>>,
+        &self,
+        segments: &[Located<String>],
         item: Located<String>,
         loc: Loc,
     ) -> Result<ResolvedExpr> {
@@ -292,7 +292,7 @@ impl Resolver<'_> {
             }
         };
 
-        if rest.first().is_some() {
+        if !rest.is_empty() {
             unimplemented!("Nested module paths are unsupported");
         }
 

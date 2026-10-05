@@ -105,13 +105,15 @@ impl<'t> Monomorphizer<'t> {
 
         let mono_kind = match kind {
             CirExprKind::Lit(value) => MonoExprKind::Lit(value),
-            CirExprKind::Ident(sym) => match self.templates.get(&sym).cloned() {
-                Some(template) => {
-                    let use_ty = to_mono_ty(&ty, subst);
-                    MonoExprKind::Instance(self.instantiate(sym, &template, &use_ty))
-                }
-                None => MonoExprKind::Ident(sym),
-            },
+            CirExprKind::Ident(sym) => {
+                self.templates
+                    .get(&sym)
+                    .cloned()
+                    .map_or(MonoExprKind::Ident(sym), |template| {
+                        let use_ty = to_mono_ty(&ty, subst);
+                        MonoExprKind::Instance(self.instantiate(sym, &template, &use_ty))
+                    })
+            }
             CirExprKind::Param(i) => MonoExprKind::Param(i),
             CirExprKind::Unary { op, expr } => MonoExprKind::Unary {
                 op,
@@ -237,7 +239,7 @@ fn split_templates(
             CirStmt::Function(CirFunction { sym, sig, body })
                 if sig.params.iter().any(contains_var) || contains_var(&sig.ret) =>
             {
-                templates.insert(sym, Template { body, sig }.at(stmt.loc));
+                templates.insert(sym, Template { sig, body }.at(stmt.loc));
                 None
             }
             CirStmt::Block(inner) => {
@@ -262,7 +264,6 @@ fn to_mono_ty(ty: &Ty, subst: &HashMap<TyVar, MonoTy>) -> MonoTy {
         Ty::Float => MonoTy::Float,
         Ty::Str => MonoTy::Str,
         Ty::Unit => MonoTy::Unit,
-        Ty::Module { .. } => unreachable!(),
         Ty::Arrow { param, ret } => MonoTy::Arrow {
             param: Box::new(to_mono_ty(&param, subst)),
             ret: Box::new(to_mono_ty(&ret, subst)),
@@ -282,7 +283,7 @@ fn contains_var(ty: &Ty) -> bool {
         Ty::Arrow { param, ret } => contains_var(param) || contains_var(ret),
         Ty::Action { ret } => contains_var(ret),
         Ty::List { elements } => contains_var(elements),
-        Ty::Bool | Ty::Float | Ty::Int | Ty::Str | Ty::Unit | Ty::Module { .. } => false,
+        Ty::Bool | Ty::Float | Ty::Int | Ty::Str | Ty::Unit => false,
     }
 }
 
@@ -298,8 +299,8 @@ fn unify_one(generic: &Ty, concrete: &MonoTy, subst: &mut HashMap<TyVar, MonoTy>
             unify_one(&gp, cp, subst);
             unify_one(&gr, cr, subst);
         }
-        (Ty::Action { ret: g }, MonoTy::Action { ret: c }) => unify_one(&g, c, subst),
-        (Ty::List { elements: g }, MonoTy::List { elements: c }) => unify_one(&g, c, subst),
+        (Ty::Action { ret: g }, MonoTy::Action { ret: c })
+        | (Ty::List { elements: g }, MonoTy::List { elements: c }) => unify_one(&g, c, subst),
         (Ty::Bool, MonoTy::Bool)
         | (Ty::Int, MonoTy::Int)
         | (Ty::Float, MonoTy::Float)

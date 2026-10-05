@@ -38,7 +38,7 @@ macro_rules! ice {
              if you can reproduce this error by running the same input again, please file an issue at https://codeberg.org/eagely/icy/issues\n\
              otherwise it may be faulty hardware (RAM/CPU) rather than a software bug",
             $loc,
-            format!($($arg)*)
+            format_args!($($arg)*)
         );
         std::process::exit(101);
     }};

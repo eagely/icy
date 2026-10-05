@@ -134,7 +134,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             }
 
             MonoStmt::Function(MonoFunction { sym, body, sig }) => {
-                self.codegen_function(sym, sig.params, body, stmt.loc)?;
+                self.codegen_function(sym, &sig.params, &body, stmt.loc)?;
             }
 
             MonoStmt::Block(stmts) => {
@@ -149,13 +149,13 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     fn codegen_function(
         &mut self,
         sym: SymbolId,
-        args: Vec<MonoTy>,
-        body: Located<MonoExpr>,
+        args: &[MonoTy],
+        body: &Located<MonoExpr>,
         loc: Loc,
     ) -> Result<()> {
         let func_val = self
             .module
-            .get_function(&self.mangle(sym, &args))
+            .get_function(&self.mangle(sym, args))
             .expect("function should have been declared in the first codegen pass");
 
         let saved_vars = std::mem::take(&mut self.vars);
@@ -166,7 +166,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let entry = self.ctx.append_basic_block(func_val, "entry");
         self.builder.position_at_end(entry);
 
-        let ret_val = self.codegen_expr(&body)?;
+        let ret_val = self.codegen_expr(body)?;
         self.build_return_if_unterminated(Some(&ret_val), loc);
 
         self.vars = saved_vars;
@@ -269,7 +269,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let (slot, ty) = *self
             .vars
             .get(&sym)
-            .unwrap_or_ice(loc, format!("unbound identifier `{name}` in codegen"));
+            .unwrap_or_ice_with(loc, || format!("unbound identifier `{name}` in codegen"));
         self.builder
             .build_load(ty, slot, name)
             .unwrap_or_ice(loc, "build_load failed")
@@ -280,13 +280,12 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .get_nth_param(
                 u32::try_from(index).unwrap_or_ice(loc, "param index is larger than u32::MAX"),
             )
-            .unwrap_or_ice(
-                loc,
+            .unwrap_or_ice_with(loc, || {
                 format!(
                     "param index {index} out of range for arity {}",
                     self.current_fn.count_params()
-                ),
-            )
+                )
+            })
     }
 
     fn codegen_let_in(
@@ -570,22 +569,21 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         match &function.node.kind {
             MonoExprKind::Instance(instance) => {
                 let name = self.mangle(instance.sym, &instance.args);
-                self.module
-                    .get_function(&name)
-                    .unwrap_or_ice(loc, "function instance `{name}` was never declared")
+                self.module.get_function(&name).unwrap_or_ice_with(loc, || {
+                    format!("function instance `{name}` was never declared")
+                })
             }
             MonoExprKind::Ident(sym) => {
                 let arg_tys: Vec<_> = args.iter().map(|a| a.node.ty.clone()).collect();
                 self.module
                     .get_function(&self.mangle(*sym, &arg_tys))
                     .or_else(|| self.module.get_function(self.sym_name(*sym)))
-                    .unwrap_or_ice(
-                        loc,
+                    .unwrap_or_ice_with(loc, || {
                         format!(
                             "function `{}` was not declared and is not a runtime function",
                             self.sym_name(*sym)
-                        ),
-                    )
+                        )
+                    })
             }
             _ => todo!("closures"),
         }
@@ -789,7 +787,9 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let func = self
             .module
             .get_function(fn_name)
-            .unwrap_or_ice(loc, format!("runtime function `{fn_name}` isn't declared"));
+            .unwrap_or_ice_with(loc, || {
+                format!("runtime function `{fn_name}` isn't declared")
+            });
 
         self.builder
             .build_call(func, &[val.into()], "boxed")

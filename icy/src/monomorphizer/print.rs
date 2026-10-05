@@ -66,9 +66,9 @@ fn write_expr(
             write_sym(f, syms, instance.sym)?;
             write!(f, " @ [")?;
             for a in &instance.args[..instance.args.len() - 1] {
-                write!(f, "{} -> ", a)?;
+                write!(f, "{a} -> ")?;
             }
-            write!(f, "{}]", &instance.args.last().unwrap())?
+            write!(f, "{}]", instance.args.last().unwrap())?;
         }
         MonoExprKind::Param(index) => write!(f, "param{index}")?,
         MonoExprKind::List { elements } => {

@@ -2,7 +2,7 @@ use crate::{
     model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
     resolver::SymbolId,
 };
-use std::{path::Path, rc::Rc};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct TypedExpr {
@@ -39,13 +39,13 @@ pub enum TypedExprKind {
         elements: Vec<Located<TypedExpr>>,
     },
     Path {
-        module: Rc<Path>,
+        module: PathBuf,
         item: Located<String>,
     },
 }
 
 impl TypedExpr {
-    pub fn new(kind: TypedExprKind, ty: Ty) -> Self {
+    pub const fn new(kind: TypedExprKind, ty: Ty) -> Self {
         Self { kind, ty }
     }
 }

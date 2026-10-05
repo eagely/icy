@@ -8,7 +8,6 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::{Display, Formatter},
     hash::Hash,
-    path::Path,
     rc::Rc,
 };
 
@@ -69,7 +68,6 @@ pub enum Ty {
     Arrow { param: Box<Self>, ret: Box<Self> },
     Action { ret: Box<Self> },
     List { elements: Box<Self> },
-    Module { path: Rc<Path> },
     Var(TyVar),
 }
 
@@ -211,7 +209,6 @@ impl Display for Ty {
             },
             Self::Action { ret } => write!(f, "Action<{ret}>"),
             Self::List { elements } => write!(f, "List<{elements}>"),
-            Self::Module { path } => write!(f, "Module<{path:?}>"),
             Self::Var(_) => write!(f, "'t"),
         }
     }

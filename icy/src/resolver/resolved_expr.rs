@@ -2,7 +2,7 @@ use crate::{
     model::{BinOp, Lit, Located, Pat, UnaryOp},
     resolver::SymbolId,
 };
-use std::{path::Path, rc::Rc};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub enum ResolvedExpr {
@@ -34,7 +34,7 @@ pub enum ResolvedExpr {
         elements: Vec<Located<Self>>,
     },
     Path {
-        module: Rc<Path>,
+        module: PathBuf,
         item: Located<String>,
     },
 }

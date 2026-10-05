@@ -4,7 +4,7 @@ use crate::{
     codegen::{self, compile_to_executable},
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _},
     err, error, lexer,
-    model::{Loc, Located},
+    model::{Loc, Located, Stage},
     monomorphizer::{self, MonoStmt},
     parser::{self, UnresolvedStmt},
     resolver::{self, SymbolId},
@@ -13,16 +13,20 @@ use index_vec::IndexVec;
 use inkwell::context::Context;
 use std::{
     collections::{HashMap, HashSet},
+    fmt::Write as _,
     fs::{canonicalize, read_to_string},
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 pub struct Modules {
-    ty_exports: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
-    in_progress: HashSet<Rc<Path>>,
+    ty_exports: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
+    in_progress: HashSet<PathBuf>,
     symbols: IndexVec<SymbolId, Located<String>>,
     program: Vec<Located<MonoStmt>>,
+    cwd: PathBuf,
+    dump_mask: u8,
+    quiet: bool,
 }
 
 #[derive(Debug)]
@@ -31,17 +35,22 @@ pub struct ModuleResult {
 }
 
 impl Modules {
-    pub fn new() -> Self {
+    pub fn new(dump_mask: u8, quiet: bool) -> Self {
         Self {
             ty_exports: HashMap::new(),
             in_progress: HashSet::new(),
             symbols: IndexVec::new(),
             program: Vec::new(),
+            cwd: std::env::current_dir()
+                .and_then(canonicalize)
+                .unwrap_or_default(),
+            dump_mask,
+            quiet,
         }
     }
 
-    pub fn compile(mut self, entry: Rc<Path>, out_dir: &Path) -> Result<PathBuf> {
-        self.load(entry.clone(), Loc::zero())?;
+    pub fn compile(mut self, entry: &Path, out_dir: &Path) -> Result<PathBuf> {
+        self.load(entry, Loc::zero())?;
 
         let llvm_ctx = Context::create();
         let module = codegen::codegen(&llvm_ctx, "icy_module", &self.symbols, self.program)?;
@@ -62,7 +71,7 @@ impl Modules {
         Ok(out_path)
     }
 
-    fn resolve(base: &Path, path: &Path, loc: Loc) -> Result<Rc<Path>> {
+    fn resolve_path(&self, base: &Path, path: &Path, loc: Loc) -> Result<PathBuf> {
         let path = if path.is_absolute() {
             path
         } else {
@@ -70,117 +79,130 @@ impl Modules {
         };
 
         match canonicalize(path) {
-            Ok(path) => Ok(Rc::from(path.as_path())),
+            Ok(path) => Ok(path),
             Err(e) => err!(
                 ErrorKind::ModuleNotFound,
                 loc,
-                format!("Could not resolve file {path:?}: {e}")
+                format!("Could not resolve file {:?}: {e}", self.display_path(path))
             ),
         }
     }
 
-    pub fn load(&mut self, path: Rc<Path>, loc: Loc) -> Result<ModuleResult> {
-        let cwd = std::env::current_dir().map_err(|e| {
-            error!(
-                ErrorKind::ModuleReadError,
-                loc,
-                format!("Could not determine current directory: {e}"),
-            )
-        })?;
-        let canonical_entry = Self::resolve(&cwd, &path, loc)?;
-
-        self.load_canonical(canonical_entry, loc)
+    pub fn load(&mut self, path: &Path, loc: Loc) -> Result<ModuleResult> {
+        let canonical_entry = self.resolve_path(&self.cwd, path, loc)?;
+        self.load_canonical(&canonical_entry, loc)
     }
 
-    fn load_canonical(&mut self, path: Rc<Path>, loc: Loc) -> Result<ModuleResult> {
-        if let Some(ty_exports) = self.ty_exports.get(&path) {
+    fn load_canonical(&mut self, path: &Path, loc: Loc) -> Result<ModuleResult> {
+        if let Some(ty_exports) = self.ty_exports.get(path) {
             return Ok(ModuleResult {
                 ty_exports: ty_exports.clone(),
             });
         }
-
-        if !self.in_progress.insert(path.clone()) {
+        if !self.in_progress.insert(path.to_path_buf()) {
             return err!(
                 ErrorKind::CircularImport,
                 loc,
-                format!("Circular import detected: {path:?}")
+                format!("Circular import detected: {:?}", self.display_path(path))
             );
         }
 
-        let source = read_to_string(&path).map_err(|e| {
+        let mut out = String::new();
+        let result = self.load_inner(path, loc, &mut out);
+
+        if !out.is_empty() {
+            eprint!("{out}");
+        }
+        self.in_progress.remove(path);
+        result
+    }
+
+    fn load_inner(&mut self, path: &Path, loc: Loc, out: &mut String) -> Result<ModuleResult> {
+        let source = read_to_string(path).map_err(|e| {
             error!(
                 ErrorKind::ModuleReadError,
                 loc,
-                format!("Could not read file {path:?}: {e}"),
+                format!("Could not read file {:?}: {e}", self.display_path(path)),
             )
         })?;
-
-        let base: &Path = path
+        let base = path
             .parent()
             .expect("successfully-read file path always has a parent directory");
         let tokens = lexer::lex(&source)?;
-        let mut stmts = parser::parse(tokens)?;
+        let mut ast = parser::parse(tokens)?;
 
-        println!("AST:");
-        stmts
-            .iter()
-            .for_each(|s| print!("{}", parser::Pretty(&s.node)));
+        if self.dumping(Stage::Parser) {
+            Stage::Parser.section(out, self.display_path(path));
+            for s in &ast {
+                write!(out, "{}", parser::Pretty(&s.node)).unwrap();
+            }
+        }
+
         let mut ty_deps = HashMap::new();
-        for stmt in &mut stmts {
+        for stmt in &mut ast {
             if let UnresolvedStmt::Use {
                 path,
                 name: _,
                 public: _,
             } = &mut stmt.node
             {
-                let canon = Self::resolve(base, &path.node, path.loc)?;
-                let dep = self.load_canonical(canon.clone(), path.loc)?;
+                let canon = self.resolve_path(base, &path.node, path.loc)?;
+                let dep = self.load_canonical(&canon, path.loc)?;
                 ty_deps.insert(canon.clone(), dep.ty_exports);
                 path.node = canon;
             }
         }
 
-        let resolved = resolver::resolve(stmts, &mut self.symbols)?;
-
-        println!();
-        println!("Resolved AST:");
-        resolved
-            .ast
-            .iter()
-            .for_each(|s| print!("{}", resolver::Pretty(&s.node, &self.symbols)));
-        let result = checker::check(resolved, &self.symbols, ty_deps);
-        for w in &result.warnings {
-            println!("{w}");
+        let resolved = resolver::resolve(ast, &mut self.symbols)?;
+        if self.dumping(Stage::Resolver) {
+            Stage::Resolver.section(out, self.display_path(path));
+            for s in &resolved.ast {
+                write!(out, "{}", resolver::Pretty(&s.node, &self.symbols)).unwrap();
+            }
         }
-        let stmts = result.stmts?;
 
-        println!();
-        println!("Checked AST:");
-        stmts
-            .iter()
-            .for_each(|s| print!("{}", checker::Pretty(&s.node, &self.symbols)));
-        let ty_exports = Rc::new(result.exports);
+        let check_result = checker::check(resolved, &self.symbols, ty_deps);
+        if !self.quiet {
+            for w in &check_result.warnings {
+                writeln!(out, "{w}").unwrap();
+            }
+        }
+        let ty_exports = Rc::new(check_result.exports);
+        let typed_ast = check_result.stmts?;
+        if self.dumping(Stage::Checker) {
+            Stage::Checker.section(out, self.display_path(path));
+            for s in &typed_ast {
+                write!(out, "{}", checker::Pretty(&s.node, &self.symbols)).unwrap();
+            }
+        }
 
-        let cir_stmts = cir::lower(stmts, &self.symbols);
-
-        println!();
-        println!("Core AST:");
-        cir_stmts
-            .iter()
-            .for_each(|s| print!("{}", cir::Pretty(&s.node, &self.symbols)));
+        let cir_stmts = cir::lower(typed_ast, &self.symbols);
+        if self.dumping(Stage::Core) {
+            Stage::Core.section(out, self.display_path(path));
+            for s in &cir_stmts {
+                write!(out, "{}", cir::Pretty(&s.node, &self.symbols)).unwrap();
+            }
+        }
 
         let mono_stmts = monomorphizer::monomorphize(cir_stmts, &self.symbols);
+        if self.dumping(Stage::Mono) {
+            Stage::Mono.section(out, self.display_path(path));
+            for s in &mono_stmts {
+                write!(out, "{}", monomorphizer::Pretty(&s.node, &self.symbols)).unwrap();
+            }
+        }
 
-        println!();
-        println!("Mono AST:");
-        mono_stmts
-            .iter()
-            .for_each(|s| print!("{}", monomorphizer::Pretty(&s.node, &self.symbols)));
-
-        self.in_progress.remove(&path);
         self.program.extend(mono_stmts);
-        self.ty_exports.insert(path, ty_exports.clone());
-
+        self.ty_exports
+            .insert(path.to_path_buf(), ty_exports.clone());
         Ok(ModuleResult { ty_exports })
+    }
+
+    fn dumping(&self, stage: Stage) -> bool {
+        self.dump_mask & u8::from(stage) != 0
+    }
+
+    fn display_path<'a>(&self, path: &'a Path) -> &'a Path {
+        path.strip_prefix(&self.cwd).unwrap_or(path)
     }
 }

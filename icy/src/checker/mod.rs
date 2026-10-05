@@ -33,7 +33,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     mem::take,
-    path::Path,
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -46,7 +46,7 @@ pub struct CheckResult {
 pub fn check<'sym>(
     resolved: Resolved,
     symbols: &'sym IndexVec<SymbolId, Located<String>>,
-    ty_deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
+    deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
 ) -> CheckResult {
     let Resolved {
         private_symbols,
@@ -54,22 +54,22 @@ pub fn check<'sym>(
         builtins,
     } = resolved;
     let ctx = InferCtx::new();
-    let mut checker = Checker::new(TyEnv::root(&builtins), ctx, ty_deps);
-    checker.check(ast, &symbols, &private_symbols)
+    let mut checker = Checker::new(TyEnv::root(&builtins), ctx, deps);
+    checker.check(ast, symbols, &private_symbols)
 }
 
 struct Checker {
     env: Rc<RefCell<TyEnv>>,
     ctx: InferCtx,
-    deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
+    deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
     warnings: Vec<Warning>,
 }
 
 impl Checker {
-    fn new(
+    const fn new(
         env: Rc<RefCell<TyEnv>>,
         ctx: InferCtx,
-        deps: HashMap<Rc<Path>, Rc<HashMap<String, Scheme>>>,
+        deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
     ) -> Self {
         Self {
             env,
@@ -87,7 +87,7 @@ impl Checker {
     ) -> CheckResult {
         CheckResult {
             stmts: (|| {
-                self.hoist(&stmts)?;
+                self.hoist(&stmts);
                 let stmts = stmts
                     .into_iter()
                     .map(|s| self.infer_stmt(s))
@@ -104,7 +104,7 @@ impl Checker {
     }
 
     fn build_exports(
-        &mut self,
+        &self,
         symbols: &IndexVec<SymbolId, Located<String>>,
         private: &HashSet<String>,
     ) -> HashMap<String, Scheme> {
@@ -117,7 +117,7 @@ impl Checker {
             .collect()
     }
 
-    fn hoist(&mut self, stmts: &[Located<ResolvedStmt>]) -> Result<()> {
+    fn hoist(&mut self, stmts: &[Located<ResolvedStmt>]) {
         for stmt in stmts {
             if let ResolvedStmt::Function(ResolvedFunction {
                 sym,
@@ -141,8 +141,6 @@ impl Checker {
                 self.env.borrow_mut().set_mono(*sym, self_ty);
             }
         }
-
-        Ok(())
     }
 
     fn scheme_from_declaration(sig: &Located<Signature>) -> Scheme {
@@ -168,7 +166,7 @@ impl Checker {
 
     fn env_free_vars(env: &Rc<RefCell<TyEnv>>, skip: SymbolId) -> HashSet<TyVar> {
         let mut out = HashSet::new();
-        for (sym, scheme) in env.borrow().bindings.iter() {
+        for (sym, scheme) in &env.borrow().bindings {
             if *sym == skip {
                 continue;
             }
@@ -449,7 +447,7 @@ impl Checker {
                     .env
                     .borrow()
                     .get(sym)
-                    .unwrap_or_ice(expr.loc, format!("{sym:?} was never bound"));
+                    .unwrap_or_ice_with(expr.loc, || format!("{sym:?} was never bound"));
                 let bound = self.instantiate(scheme);
                 let ty = self.verify_purity(bound, expr.loc)?;
                 (TypedExprKind::Ident(sym), ty)
@@ -690,7 +688,9 @@ impl Checker {
                     .deps
                     .get(&module)
                     .cloned()
-                    .unwrap_or_ice(expr.loc, "module {module:?} not found in deps");
+                    .unwrap_or_ice_with(expr.loc, || {
+                        format!("module {module:?} not found in deps")
+                    });
                 let scheme = exports.get(&item.node).ok_or_else(|| {
                     error!(
                         ErrorKind::ModuleNotFound,
@@ -719,7 +719,7 @@ impl Checker {
                     .env
                     .borrow()
                     .get(sym)
-                    .unwrap_or_ice(loc, format!("`{sym:?}` was not hoisted"));
+                    .unwrap_or_ice_with(loc, || format!("`{sym:?}` was not hoisted"));
                 let self_ty = self.instantiate(&hoisted);
 
                 let mut ret_ty = self_ty.clone();
@@ -770,8 +770,7 @@ impl Checker {
 
                 let scheme = declared
                     .as_ref()
-                    .map(Self::scheme_from_declaration)
-                    .unwrap_or_else(|| self.generalize(&ty, sym));
+                    .map_or_else(|| self.generalize(&ty, sym), Self::scheme_from_declaration);
                 self.env.borrow_mut().set(sym, scheme);
 
                 TypedStmt::Function(TypedFunction {
@@ -800,7 +799,7 @@ impl Checker {
         &mut self,
         stmts: Vec<Located<ResolvedStmt>>,
     ) -> Result<Vec<Located<TypedStmt>>> {
-        self.hoist(&stmts)?;
+        self.hoist(&stmts);
         Ok(stmts
             .into_iter()
             .map(|s| self.infer_stmt(s))

@@ -3,7 +3,7 @@ use crate::{
     parser::{Clause, UnresolvedExpr},
     resolver::Signature,
 };
-use std::{path::Path, rc::Rc};
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum UnresolvedStmt {
@@ -18,7 +18,7 @@ pub enum UnresolvedStmt {
     Expr(UnresolvedExpr),
     Impure(Vec<Located<Self>>),
     Use {
-        path: Located<Rc<Path>>,
+        path: Located<PathBuf>,
         name: Located<String>,
         public: bool,
     },

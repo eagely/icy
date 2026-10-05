@@ -12,12 +12,12 @@ pub enum Lit {
 impl Display for Lit {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let s = match self {
-            Lit::Bool(b) => b.to_string(),
-            Lit::Float(n) => n.to_string(),
-            Lit::Int(n) => n.to_string(),
-            Lit::Str(s) => format!("\"{}\"", s),
-            Lit::Unit => "()".into(),
+            Self::Bool(b) => b.to_string(),
+            Self::Float(n) => n.to_string(),
+            Self::Int(n) => n.to_string(),
+            Self::Str(s) => format!("\"{s}\""),
+            Self::Unit => "()".into(),
         };
-        write!(f, "{}", s)
+        write!(f, "{s}")
     }
 }
