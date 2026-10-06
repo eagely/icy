@@ -10,7 +10,7 @@ mod parser;
 mod resolver;
 
 use crate::{model::Stage, modules::Modules};
-use clap::{CommandFactory, Parser};
+use clap::Parser;
 use diagnostics::Result;
 use std::{
     io::IsTerminal as _,
@@ -46,7 +46,6 @@ struct Args {
 }
 
 fn main() -> ExitCode {
-    Args::command().debug_assert();
     let args = Args::parse();
     let dump = args.dump.iter().fold(0u8, |mask, s| mask | u8::from(*s));
     let dumping = !args.dump.is_empty();
