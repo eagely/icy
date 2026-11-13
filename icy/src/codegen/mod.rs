@@ -6,8 +6,8 @@ use index_vec::IndexVec;
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     error,
-    model::{BinOp, Lit, Loc, Located, LocatedExt, UnaryOp},
-    monomorphizer::{MonoExpr, MonoExprKind, MonoFunction, MonoStmt, MonoTy},
+    model::{BinOp, Lit, Loc, Located, LocatedExt, Pat, UnaryOp},
+    monomorphizer::{Instance, MonoExpr, MonoExprKind, MonoFunction, MonoStmt, MonoTy},
     resolver::SymbolId,
 };
 use inkwell::{
@@ -15,10 +15,10 @@ use inkwell::{
     builder::Builder,
     context::Context,
     module::{Linkage, Module},
-    types::{BasicType as _, BasicTypeEnum},
-    values::{BasicValue, BasicValueEnum, FunctionValue, PointerValue},
+    types::{BasicMetadataTypeEnum, BasicType as _, BasicTypeEnum},
+    values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, PointerValue},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn codegen<'ctx>(
     ctx: &'ctx Context,
@@ -27,8 +27,8 @@ pub fn codegen<'ctx>(
     stmts: Vec<Located<MonoStmt>>,
 ) -> Result<Module<'ctx>> {
     let mut cg = Codegen::new(ctx, module_name, symbols);
-    cg.codegen(stmts)?;
-    Ok(cg.finish())
+    cg.codegen_program(stmts)?;
+    Ok(cg.into_module())
 }
 
 struct Codegen<'sym, 'ctx> {
@@ -40,6 +40,8 @@ struct Codegen<'sym, 'ctx> {
     current_fn: FunctionValue<'ctx>,
     str_st: BasicTypeEnum<'ctx>,
     cons_st: BasicTypeEnum<'ctx>,
+    clo_st: BasicTypeEnum<'ctx>,
+    entry_counter: u64,
 }
 
 impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
@@ -67,6 +69,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
 
         let ptr_ty = ctx.ptr_type(AddressSpace::default()).into();
         let cons_st = ctx.struct_type(&[ptr_ty, ptr_ty], false).into();
+        let clo_st = ctx.struct_type(&[ptr_ty, ptr_ty], false).into();
 
         let cg = Codegen {
             ctx,
@@ -77,23 +80,14 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             current_fn: fn_main,
             str_st,
             cons_st,
+            clo_st,
+            entry_counter: 0,
         };
         cg.declare_runtime_functions();
         cg
     }
 
-    fn mangle(&self, sym: SymbolId, args: &[MonoTy]) -> String {
-        let mut s = format!("{}#{}", self.sym_name(sym), sym.index());
-        if !args.is_empty() {
-            let args: Vec<_> = args.iter().map(ToString::to_string).collect();
-            s.push('<');
-            s.push_str(&args.join(","));
-            s.push('>');
-        }
-        s
-    }
-
-    fn codegen(&mut self, stmts: Vec<Located<MonoStmt>>) -> Result<()> {
+    fn codegen_program(&mut self, stmts: Vec<Located<MonoStmt>>) -> Result<()> {
         for stmt in &stmts {
             self.declare_functions(stmt)?;
         }
@@ -115,8 +109,11 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                     .collect();
                 let fn_ty = self.llvm_type_of(&f.sig.ret).fn_type(&param_types, false);
 
-                self.module
-                    .add_function(&self.mangle(f.sym, &f.sig.params), fn_ty, None);
+                self.module.add_function(
+                    &self.mangle(f.sym, &f.sig.params, &f.sig.ret),
+                    fn_ty,
+                    None,
+                );
             }
             MonoStmt::Block(stmts) => {
                 for s in stmts {
@@ -134,7 +131,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             }
 
             MonoStmt::Function(MonoFunction { sym, body, sig }) => {
-                self.codegen_function(sym, &sig.params, &body, stmt.loc)?;
+                self.codegen_function_body(sym, &sig.params, &sig.ret, &body, stmt.loc)?;
             }
 
             MonoStmt::Block(stmts) => {
@@ -146,16 +143,17 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         Ok(())
     }
 
-    fn codegen_function(
+    fn codegen_function_body(
         &mut self,
         sym: SymbolId,
         args: &[MonoTy],
+        ret: &MonoTy,
         body: &Located<MonoExpr>,
         loc: Loc,
     ) -> Result<()> {
         let func_val = self
             .module
-            .get_function(&self.mangle(sym, args))
+            .get_function(&self.mangle(sym, args, ret))
             .expect("function should have been declared in the first codegen pass");
 
         let saved_vars = std::mem::take(&mut self.vars);
@@ -185,16 +183,17 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         match kind {
             MonoExprKind::Lit(v) => self.codegen_literal(v, *loc),
 
-            MonoExprKind::Ident(sym) => Ok(self.codegen_ident(*sym, *loc)),
+            MonoExprKind::Ident(sym) => Ok(self.codegen_ident(*sym, ty, *loc)),
 
-            MonoExprKind::Instance(_) => todo!(),
-            MonoExprKind::Param(i) => Ok(self.codegen_param(*i, *loc)),
+            MonoExprKind::Instance(instance) => Ok(self.codegen_instance(instance, ty, *loc)),
+
+            MonoExprKind::Param(i) => Ok(self.get_param(*i, *loc)),
 
             MonoExprKind::LetIn {
                 let_sym: let_name,
                 let_value,
                 in_body,
-            } => self.codegen_let_in(*let_name, let_value, in_body, *loc),
+            } => self.codegen_let(*let_name, let_value, in_body, *loc),
 
             MonoExprKind::Unary { op, expr } => {
                 let val = self.codegen_expr(expr)?;
@@ -204,7 +203,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::Binary { left, op, right } => {
                 let lval = self.codegen_expr(left)?;
                 let rval = self.codegen_expr(right)?;
-                Ok(self.codegen_bin_op(*op, lval, rval, &left.node.ty, *loc))
+                Ok(self.codegen_binary_op(*op, lval, rval, &left.node.ty, *loc))
             }
 
             MonoExprKind::Call { function, args } => self.codegen_call(function, args, *loc),
@@ -212,10 +211,10 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::If {
                 branches,
                 otherwise,
-            } => self.codegen_branch_chain(branches, Some(otherwise), ty, *loc),
+            } => self.codegen_branches(branches, Some(otherwise), ty, *loc),
 
             MonoExprKind::ExhaustiveMatch { branches } => {
-                self.codegen_branch_chain(branches, None, ty, *loc)
+                self.codegen_branches(branches, None, ty, *loc)
             }
 
             MonoExprKind::List { elements } => self.codegen_list_literal(elements, *loc),
@@ -223,7 +222,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::Head(expr) => self.codegen_head(expr, ty, *loc),
             MonoExprKind::Tail(expr) => self.codegen_tail(expr, *loc),
 
-            MonoExprKind::Lambda { .. } => todo!(),
+            MonoExprKind::Lambda { pattern, body } => self.codegen_lambda(pattern, body, ty, *loc),
             MonoExprKind::Path { .. } => todo!(),
         }
     }
@@ -264,18 +263,17 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         })
     }
 
-    fn codegen_ident(&self, sym: SymbolId, loc: Loc) -> BasicValueEnum<'ctx> {
-        let name = self.sym_name(sym);
-        let (slot, ty) = *self
-            .vars
-            .get(&sym)
-            .unwrap_or_ice_with(loc, || format!("unbound identifier `{name}` in codegen"));
+    fn codegen_ident(&mut self, sym: SymbolId, ty: &MonoTy, loc: Loc) -> BasicValueEnum<'ctx> {
+        let Some(&(slot, slot_ty)) = self.vars.get(&sym) else {
+            let f = self.runtime_function(sym, loc);
+            return self.function_as_closure(f, ty, loc);
+        };
         self.builder
-            .build_load(ty, slot, name)
+            .build_load(slot_ty, slot, self.symbol_name(sym))
             .unwrap_or_ice(loc, "build_load failed")
     }
 
-    fn codegen_param(&self, index: usize, loc: Loc) -> BasicValueEnum<'ctx> {
+    fn get_param(&self, index: usize, loc: Loc) -> BasicValueEnum<'ctx> {
         self.current_fn
             .get_nth_param(
                 u32::try_from(index).unwrap_or_ice(loc, "param index is larger than u32::MAX"),
@@ -288,7 +286,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             })
     }
 
-    fn codegen_let_in(
+    fn codegen_let(
         &mut self,
         let_sym: SymbolId,
         let_value: &Located<MonoExpr>,
@@ -297,7 +295,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     ) -> Result<BasicValueEnum<'ctx>> {
         let val = self.codegen_expr(let_value)?;
         let ty = self.llvm_type_of(&let_value.node.ty);
-        let let_name = self.sym_name(let_sym).to_string();
+        let let_name = self.symbol_name(let_sym).to_string();
         let slot = self.build_entry_alloca(&let_name, ty, loc);
         self.builder
             .build_store(slot, val)
@@ -307,6 +305,29 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let result = self.codegen_expr(in_body);
         self.vars.remove(&let_sym);
         result
+    }
+
+    fn codegen_instance(
+        &mut self,
+        instance: &Instance,
+        ty: &MonoTy,
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let f = self.instance_function(instance, loc);
+        if instance.args.is_empty() {
+            return self
+                .builder
+                .build_call(f, &[], "call")
+                .unwrap_or_ice(loc, "build_call failed")
+                .try_as_basic_value()
+                .unwrap_basic();
+        }
+        self.function_as_closure(f, ty, loc)
+    }
+
+    fn instance_function(&self, inst: &Instance, loc: Loc) -> FunctionValue<'ctx> {
+        let name = self.mangle(inst.sym, &inst.args, &inst.ret);
+        self.get_runtime_function(&name, loc)
     }
 
     fn codegen_unary_op(
@@ -344,7 +365,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         }
     }
 
-    fn codegen_bin_op(
+    fn codegen_binary_op(
         &self,
         op: BinOp,
         lhs: BasicValueEnum<'ctx>,
@@ -560,57 +581,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         }
     }
 
-    fn resolve_callee(
-        &self,
-        function: &Located<MonoExpr>,
-        args: &[Located<MonoExpr>],
-        loc: Loc,
-    ) -> FunctionValue<'ctx> {
-        match &function.node.kind {
-            MonoExprKind::Instance(instance) => {
-                let name = self.mangle(instance.sym, &instance.args);
-                self.module.get_function(&name).unwrap_or_ice_with(loc, || {
-                    format!("function instance `{name}` was never declared")
-                })
-            }
-            MonoExprKind::Ident(sym) => {
-                let arg_tys: Vec<_> = args.iter().map(|a| a.node.ty.clone()).collect();
-                self.module
-                    .get_function(&self.mangle(*sym, &arg_tys))
-                    .or_else(|| self.module.get_function(self.sym_name(*sym)))
-                    .unwrap_or_ice_with(loc, || {
-                        format!(
-                            "function `{}` was not declared and is not a runtime function",
-                            self.sym_name(*sym)
-                        )
-                    })
-            }
-            _ => todo!("closures"),
-        }
-    }
-
-    fn codegen_call(
-        &mut self,
-        function: &Located<MonoExpr>,
-        args: &Vec<Located<MonoExpr>>,
-        loc: Loc,
-    ) -> Result<BasicValueEnum<'ctx>> {
-        let func_val = self.resolve_callee(function, args, loc);
-
-        let mut arg_vals = Vec::with_capacity(args.len());
-        for a in args {
-            arg_vals.push(self.codegen_expr(a)?.into());
-        }
-
-        Ok(self
-            .builder
-            .build_call(func_val, &arg_vals, "calltmp")
-            .unwrap_or_ice(loc, "build_call failed")
-            .try_as_basic_value()
-            .unwrap_basic())
-    }
-
-    fn codegen_branch_chain(
+    fn codegen_branches(
         &mut self,
         branches: &[(Located<MonoExpr>, Located<MonoExpr>)],
         otherwise: Option<&Located<MonoExpr>>,
@@ -653,10 +624,10 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 }
 
                 self.builder.position_at_end(else_bb);
-                let else_val = self.codegen_branch_chain(rest, otherwise, result_ty, loc)?;
+                let else_val = self.codegen_branches(rest, otherwise, result_ty, loc)?;
                 let else_end_bb = self.builder.get_insert_block().unwrap_or_ice(
                     loc,
-                    "builder lost its insertion point after codegen_branch_chain",
+                    "builder lost its insertion point after codegen_branches",
                 );
                 let else_terminated = else_end_bb.get_terminator().is_some();
                 if !else_terminated {
@@ -708,7 +679,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .into();
         for e in elements.iter().rev() {
             let val = self.codegen_expr(e)?;
-            let boxed = self.box_value(val, &e.node.ty, e.loc);
+            let boxed = self.box_to_ptr(val, &e.node.ty, e.loc);
             let call = self
                 .builder
                 .build_call(cons_alloc, &[boxed.into(), tail.into()], "cons")
@@ -735,7 +706,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     fn codegen_head(
         &mut self,
         expr: &Located<MonoExpr>,
-        elem_ty: &MonoTy, // type is already in scope in codegen_expr, so no need to re-derive it
+        elem_ty: &MonoTy,
         loc: Loc,
     ) -> Result<BasicValueEnum<'ctx>> {
         let list_ptr = self.codegen_expr(expr)?.into_pointer_value();
@@ -752,7 +723,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             )
             .unwrap_or_ice(loc, "build_load failed")
             .into_pointer_value();
-        Ok(self.unbox_value(boxed_ptr, elem_ty, loc))
+        Ok(self.unbox_from_ptr(boxed_ptr, elem_ty, loc))
     }
 
     fn codegen_tail(&mut self, expr: &Located<MonoExpr>, loc: Loc) -> Result<BasicValueEnum<'ctx>> {
@@ -771,7 +742,502 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .unwrap_or_ice(loc, "build_load failed"))
     }
 
-    fn box_value(&self, val: BasicValueEnum<'ctx>, ty: &MonoTy, loc: Loc) -> BasicValueEnum<'ctx> {
+    fn codegen_lambda(
+        &mut self,
+        pattern: &Located<Pat>,
+        body: &Located<MonoExpr>,
+        fn_ty: &MonoTy,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let MonoTy::Arrow {
+            param: param_ty, ..
+        } = fn_ty
+        else {
+            return Err(error!(
+                ErrorKind::UnsupportedExpr,
+                loc,
+                format!("lambda type `{fn_ty}` is not a function")
+            ));
+        };
+        let ret = ret_after(fn_ty, 1);
+
+        let mut bound = HashSet::new();
+        pattern_symbols(pattern, &mut bound);
+        let mut free = Vec::new();
+        collect_free_vars(body, &bound, &mut free, &mut HashSet::new());
+
+        let captured: Vec<_> = free
+            .iter()
+            .map(|(sym, ty)| self.codegen_ident(*sym, ty, loc))
+            .collect();
+        let env = self.build_env(&captured, loc);
+        let captured_tys: Vec<_> = captured.iter().map(BasicValueEnum::get_type).collect();
+
+        let name = self.unique_name("lambda");
+        let mut sig: Vec<BasicMetadataTypeEnum<'ctx>> =
+            vec![self.ctx.ptr_type(AddressSpace::default()).into()];
+        sig.push(BasicMetadataTypeEnum::from(self.llvm_type_of(param_ty)));
+        let lifted =
+            self.module
+                .add_function(&name, self.llvm_type_of(ret).fn_type(&sig, false), None);
+
+        let saved_vars = std::mem::take(&mut self.vars);
+        let saved_fn = self.current_fn;
+        let saved_block = self.builder.get_insert_block();
+
+        self.current_fn = lifted;
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(lifted, "entry"));
+
+        let env_arg = lifted
+            .get_nth_param(0)
+            .unwrap_or_ice(loc, "lambda has no environment parameter")
+            .into_pointer_value();
+        let loaded = self.load_env(env_arg, &captured_tys, loc);
+        for ((sym, _), value) in free.iter().zip(loaded) {
+            let ty = value.get_type();
+            let slot = self.build_entry_alloca(self.symbol_name(*sym), ty, loc);
+            self.builder
+                .build_store(slot, value)
+                .unwrap_or_ice(loc, "build_store failed");
+            self.vars.insert(*sym, (slot, ty));
+        }
+
+        let arg = lifted
+            .get_nth_param(1)
+            .unwrap_or_ice(loc, "lambda has no parameter");
+        self.bind_pattern(pattern, arg, loc)?;
+
+        let ret_val = self.codegen_expr(body)?;
+        self.build_return_if_unterminated(Some(&ret_val), loc);
+
+        self.vars = saved_vars;
+        self.current_fn = saved_fn;
+        if let Some(bb) = saved_block {
+            self.builder.position_at_end(bb);
+        }
+
+        let entry = self.build_lambda_entry(lifted, fn_ty, loc);
+        Ok(self.build_closure(entry.as_global_value().as_pointer_value(), env, loc))
+    }
+
+    fn bind_pattern(
+        &mut self,
+        pattern: &Located<Pat>,
+        value: BasicValueEnum<'ctx>,
+        loc: Loc,
+    ) -> Result<()> {
+        match &pattern.node {
+            Pat::Any => Ok(()),
+            Pat::Param(sym) => {
+                let ty = value.get_type();
+                let slot = self.build_entry_alloca(self.symbol_name(*sym), ty, loc);
+                self.builder
+                    .build_store(slot, value)
+                    .unwrap_or_ice(loc, "build_store failed");
+                self.vars.insert(*sym, (slot, ty));
+                Ok(())
+            }
+            _ => Err(error!(
+                ErrorKind::UnsupportedExpr,
+                pattern.loc, "lambda patterns other than plain parameters are not supported yet"
+            )),
+        }
+    }
+
+    fn codegen_call(
+        &mut self,
+        callee: &Located<MonoExpr>,
+        args: &[Located<MonoExpr>],
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let vals = args
+            .iter()
+            .map(|a| self.codegen_expr(a))
+            .collect::<Result<Vec<_>>>()?;
+
+        if let Some(f) = self.direct_function(&callee.node.kind, loc) {
+            return Ok(self.call_direct_function(f, &callee.node.ty, &vals, loc));
+        }
+        let clo = self.codegen_expr(callee)?;
+        Ok(self.apply_curried(clo, &callee.node.ty, &vals, loc))
+    }
+
+    fn direct_function(&self, kind: &MonoExprKind, loc: Loc) -> Option<FunctionValue<'ctx>> {
+        match kind {
+            MonoExprKind::Instance(instance) if !instance.args.is_empty() => {
+                Some(self.instance_function(instance, loc))
+            }
+            MonoExprKind::Ident(sym) if !self.vars.contains_key(sym) => {
+                Some(self.runtime_function(*sym, loc))
+            }
+            _ => None,
+        }
+    }
+
+    fn call_direct_function(
+        &mut self,
+        f: FunctionValue<'ctx>,
+        fn_ty: &MonoTy,
+        args: &[BasicValueEnum<'ctx>],
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let arity = f.count_params() as usize;
+        if args.len() < arity {
+            let clo = self.function_as_closure(f, fn_ty, loc);
+            return self.apply_curried(clo, fn_ty, args, loc);
+        }
+
+        let meta: Vec<_> = args[..arity].iter().map(|&v| v.into()).collect();
+        let result = self
+            .builder
+            .build_call(f, &meta, "call")
+            .unwrap_or_ice(loc, "build_call failed")
+            .try_as_basic_value()
+            .unwrap_basic();
+
+        if args.len() == arity {
+            result
+        } else {
+            let rest_ty = ret_after(fn_ty, arity);
+            self.apply_curried(result, rest_ty, &args[arity..], loc)
+        }
+    }
+
+    fn apply_curried(
+        &mut self,
+        clo: BasicValueEnum<'ctx>,
+        fn_ty: &MonoTy,
+        args: &[BasicValueEnum<'ctx>],
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let (params, ret) = arrow_parts(fn_ty);
+        if args.len() < params.len() {
+            return self.partial_apply(clo, fn_ty, args, loc);
+        }
+
+        let result = self.call_closure(clo, &args[..params.len()], ret, loc);
+        if args.len() == params.len() {
+            result
+        } else {
+            self.apply_curried(result, ret, &args[params.len()..], loc)
+        }
+    }
+
+    fn partial_apply(
+        &mut self,
+        clo: BasicValueEnum<'ctx>,
+        fn_ty: &MonoTy,
+        applied: &[BasicValueEnum<'ctx>],
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let (params, ret) = arrow_parts(fn_ty);
+        let remaining = &params[applied.len()..];
+
+        let mut captured = Vec::with_capacity(applied.len() + 1);
+        captured.push(clo);
+        captured.extend_from_slice(applied);
+        let captured_tys: Vec<_> = captured.iter().map(BasicValueEnum::get_type).collect();
+        let env = self.build_env(&captured, loc);
+
+        let name = self.unique_name("partial");
+        let entry = self.build_closure_entry(&name, ret, remaining, loc, |this, env, args| {
+            let loaded = this.load_env(env, &captured_tys, loc);
+            let old_clo = loaded[0].into_struct_value();
+            let fn_ptr = this
+                .builder
+                .build_extract_value(old_clo, 0, "fn")
+                .unwrap_or_ice(loc, "build_extract_value failed")
+                .into_pointer_value();
+            let old_env = this
+                .builder
+                .build_extract_value(old_clo, 1, "env")
+                .unwrap_or_ice(loc, "build_extract_value failed");
+
+            let mut underlying_tys: Vec<BasicMetadataTypeEnum<'ctx>> =
+                vec![this.ctx.ptr_type(AddressSpace::default()).into()];
+            underlying_tys.extend(
+                captured_tys[1..]
+                    .iter()
+                    .map(|&t| BasicMetadataTypeEnum::from(t)),
+            );
+            underlying_tys.extend(
+                remaining
+                    .iter()
+                    .map(|t| BasicMetadataTypeEnum::from(this.llvm_type_of(t))),
+            );
+            let underlying_ty = this.llvm_type_of(ret).fn_type(&underlying_tys, false);
+
+            let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = vec![old_env.into()];
+            call_args.extend(loaded[1..].iter().map(|&v| BasicMetadataValueEnum::from(v)));
+            call_args.extend(args.iter().map(|&v| BasicMetadataValueEnum::from(v)));
+            this.builder
+                .build_indirect_call(underlying_ty, fn_ptr, &call_args, "partial")
+                .unwrap_or_ice(loc, "build_indirect_call failed")
+                .try_as_basic_value()
+                .unwrap_basic()
+        });
+
+        self.build_closure(entry.as_global_value().as_pointer_value(), env, loc)
+    }
+
+    fn call_closure<'t>(
+        &self,
+        clo: BasicValueEnum<'ctx>,
+        args: &[BasicValueEnum<'ctx>],
+        ret: &'t MonoTy,
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let clo = clo.into_struct_value();
+        let fn_ptr = self
+            .builder
+            .build_extract_value(clo, 0, "fn")
+            .unwrap_or_ice(loc, "build_extract_value failed")
+            .into_pointer_value();
+        let env = self
+            .builder
+            .build_extract_value(clo, 1, "env")
+            .unwrap_or_ice(loc, "build_extract_value failed");
+
+        let mut tys = vec![self.ctx.ptr_type(AddressSpace::default()).into()];
+        tys.extend(
+            args.iter()
+                .map(|a| BasicMetadataTypeEnum::from(a.get_type())),
+        );
+        let fn_ty = self.llvm_type_of(ret).fn_type(&tys, false);
+
+        let mut call_args = vec![env.into()];
+        call_args.extend(args.iter().map(|&a| BasicMetadataValueEnum::from(a)));
+        self.builder
+            .build_indirect_call(fn_ty, fn_ptr, &call_args, "apply")
+            .unwrap_or_ice(loc, "build_indirect_call failed")
+            .try_as_basic_value()
+            .unwrap_basic()
+    }
+
+    fn function_as_closure(
+        &mut self,
+        f: FunctionValue<'ctx>,
+        fn_ty: &MonoTy,
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let entry = self.direct_fn_entry(f, fn_ty, loc);
+        let no_env = self.ctx.ptr_type(AddressSpace::default()).const_null();
+        self.build_closure(entry.as_global_value().as_pointer_value(), no_env, loc)
+    }
+
+    /// Creates a closure entry as a wrapper for a direct function.
+    fn direct_fn_entry(
+        &mut self,
+        f: FunctionValue<'ctx>,
+        fn_ty: &MonoTy,
+        loc: Loc,
+    ) -> FunctionValue<'ctx> {
+        let name = format!("{}$clo", f.get_name().to_string_lossy());
+        let (params, ret) = arrow_parts(fn_ty);
+        if let Some(t) = self.module.get_function(&name) {
+            debug_assert_eq!(
+                t.count_params() as usize,
+                params.len() + 1,
+                "cached curried function entry `{name}` has the wrong arity"
+            );
+            return t;
+        }
+
+        let arity = f.count_params() as usize;
+        assert!(
+            arity <= params.len(),
+            "function `{}` has more parameters than its type `{fn_ty}`",
+            f.get_name().to_string_lossy()
+        );
+
+        self.build_closure_entry(&name, ret, &params, loc, |this, _env, args| {
+            let meta: Vec<_> = args[..arity].iter().map(|&v| v.into()).collect();
+            let result = this
+                .builder
+                .build_call(f, &meta, "fwd")
+                .unwrap_or_ice(loc, "build_call failed")
+                .try_as_basic_value()
+                .unwrap_basic();
+
+            // overapply the rest of the arguments to the returned function
+            if params.len() > arity {
+                let rest_ty = ret_after(fn_ty, arity);
+                this.apply_curried(result, rest_ty, &args[arity..], loc)
+            } else {
+                result
+            }
+        })
+    }
+
+    fn build_lambda_entry(
+        &mut self,
+        f: FunctionValue<'ctx>,
+        fn_ty: &MonoTy,
+        loc: Loc,
+    ) -> FunctionValue<'ctx> {
+        let name = format!("{}$clo", f.get_name().to_string_lossy());
+        let (params, final_ret) = arrow_parts(fn_ty);
+        if let Some(t) = self.module.get_function(&name) {
+            debug_assert_eq!(
+                t.count_params() as usize,
+                params.len() + 1,
+                "cached curried lambda entry `{name}` has the wrong arity"
+            );
+            return t;
+        }
+
+        self.build_closure_entry(&name, final_ret, &params, loc, |this, env, args| {
+            let first = args
+                .first()
+                .copied()
+                .unwrap_or_ice(loc, "curried lambda entry has no parameter");
+            let result = this
+                .builder
+                .build_call(f, &[env.into(), first.into()], "fwd")
+                .unwrap_or_ice(loc, "build_call failed")
+                .try_as_basic_value()
+                .unwrap_basic();
+
+            if params.len() > 1 {
+                let rest_ty = ret_after(fn_ty, 1);
+                this.apply_curried(result, rest_ty, &args[1..], loc)
+            } else {
+                result
+            }
+        })
+    }
+
+    fn build_closure(
+        &self,
+        f: PointerValue<'ctx>,
+        env: PointerValue<'ctx>,
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let undef = self.clo_st.into_struct_type().get_undef();
+        let with_fn = self
+            .builder
+            .build_insert_value(undef, f, 0, "clo_fn")
+            .unwrap_or_ice(loc, "build_insert_value failed");
+        self.builder
+            .build_insert_value(with_fn, env, 1, "clo")
+            .unwrap_or_ice(loc, "build_insert_value failed")
+            .into_struct_value()
+            .into()
+    }
+
+    /// A closure entry is a wrapper of the form `(env, params...) -> ret`.
+    /// It takes all parameters of the original function;
+    /// for a partially applied function, it takes all remaining parameters.
+    fn build_closure_entry(
+        &mut self,
+        name: &str,
+        ret: &MonoTy,
+        params: &[&MonoTy],
+        loc: Loc,
+        // Emit the body of the closure entry
+        emit_body: impl FnOnce(
+            &mut Self,
+            PointerValue<'ctx>,
+            &[BasicValueEnum<'ctx>],
+        ) -> BasicValueEnum<'ctx>,
+    ) -> FunctionValue<'ctx> {
+        let mut tys: Vec<BasicMetadataTypeEnum<'ctx>> =
+            vec![self.ctx.ptr_type(AddressSpace::default()).into()];
+        tys.extend(
+            params
+                .iter()
+                .map(|t| BasicMetadataTypeEnum::from(self.llvm_type_of(t))),
+        );
+        let entry =
+            self.module
+                .add_function(name, self.llvm_type_of(ret).fn_type(&tys, false), None);
+
+        let saved = self.builder.get_insert_block();
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(entry, "entry"));
+        let env = entry
+            .get_nth_param(0)
+            .unwrap_or_ice(loc, "closure entry has no environment parameter")
+            .into_pointer_value();
+        let args: Vec<BasicValueEnum<'ctx>> = entry.get_param_iter().skip(1).collect();
+
+        let result = emit_body(self, env, &args);
+        self.builder
+            .build_return(Some(&result))
+            .unwrap_or_ice(loc, "build_return failed");
+
+        if let Some(bb) = saved {
+            self.builder.position_at_end(bb);
+        }
+        entry
+    }
+
+    fn build_env(&self, vals: &[BasicValueEnum<'ctx>], loc: Loc) -> PointerValue<'ctx> {
+        if vals.is_empty() {
+            return self.ctx.ptr_type(AddressSpace::default()).const_null();
+        }
+        let types: Vec<_> = vals.iter().map(BasicValueEnum::get_type).collect();
+        let env_type = self.ctx.struct_type(&types, false);
+        let env_alloc = self.get_runtime_function("env_alloc", loc);
+        let size = env_type.size_of().unwrap_or_ice(loc, "env type is unsized");
+        let env = self
+            .builder
+            .build_call(env_alloc, &[size.into()], "env")
+            .unwrap_or_ice(loc, "build_call failed")
+            .try_as_basic_value()
+            .unwrap_basic()
+            .into_pointer_value();
+        for (i, v) in vals.iter().enumerate() {
+            let idx = u32::try_from(i).unwrap_or_ice(loc, "env too large");
+            let slot = self
+                .builder
+                .build_struct_gep(env_type, env, idx, "env_slot")
+                .unwrap_or_ice(loc, "build_struct_gep failed");
+            self.builder
+                .build_store(slot, *v)
+                .unwrap_or_ice(loc, "build_store failed");
+        }
+        env
+    }
+
+    fn load_env(
+        &self,
+        env: PointerValue<'ctx>,
+        types: &[BasicTypeEnum<'ctx>],
+        loc: Loc,
+    ) -> Vec<BasicValueEnum<'ctx>> {
+        let env_type = self.ctx.struct_type(types, false);
+        types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let idx = u32::try_from(i).unwrap_or_ice(loc, "env too large");
+                let slot = self
+                    .builder
+                    .build_struct_gep(env_type, env, idx, "env_slot")
+                    .unwrap_or_ice(loc, "build_struct_gep failed");
+                self.builder
+                    .build_load(*ty, slot, "saved")
+                    .unwrap_or_ice(loc, "build_load failed")
+            })
+            .collect()
+    }
+
+    fn llvm_type_of(&self, ty: &MonoTy) -> BasicTypeEnum<'ctx> {
+        match ty {
+            MonoTy::Bool => self.ctx.bool_type().into(),
+            MonoTy::Float => self.ctx.f64_type().into(),
+            MonoTy::Int => self.ctx.i64_type().into(),
+            MonoTy::Str => self.str_st,
+            MonoTy::Unit => self.ctx.struct_type(&[], false).into(),
+            MonoTy::List { .. } => self.ctx.ptr_type(AddressSpace::default()).into(),
+            MonoTy::Arrow { .. } => self.clo_st,
+            a @ MonoTy::Action { .. } => unimplemented!("llvm_type_of: no lowering for {a:?}"),
+        }
+    }
+
+    fn box_to_ptr(&self, val: BasicValueEnum<'ctx>, ty: &MonoTy, loc: Loc) -> BasicValueEnum<'ctx> {
         // lists are always boxed anyway
         if matches!(ty, MonoTy::List { .. }) {
             return val;
@@ -782,7 +1248,8 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoTy::Int => "box_i64",
             MonoTy::Float => "box_f64",
             MonoTy::Str => "box_str",
-            other => unimplemented!("box_value: no boxing fn for {other:?}"),
+            MonoTy::Arrow { .. } => "box_closure",
+            other => unimplemented!("box_to_ptr: no boxing fn for {other:?}"),
         };
         let func = self
             .module
@@ -798,7 +1265,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .unwrap_basic()
     }
 
-    fn unbox_value(
+    fn unbox_from_ptr(
         &self,
         boxed_ptr: PointerValue<'ctx>,
         ty: &MonoTy,
@@ -814,50 +1281,21 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .unwrap_or_ice(loc, "build_load failed")
     }
 
-    fn llvm_type_of(&self, ty: &MonoTy) -> BasicTypeEnum<'ctx> {
-        match ty {
-            MonoTy::Bool => self.ctx.bool_type().into(),
-            MonoTy::Float => self.ctx.f64_type().into(),
-            MonoTy::Int => self.ctx.i64_type().into(),
-            MonoTy::Str => self.str_st,
-            MonoTy::Unit => self.ctx.struct_type(&[], false).into(),
-            MonoTy::List { .. } => self.ctx.ptr_type(AddressSpace::default()).into(),
-            other => unimplemented!("llvm_type_of: no lowering for {other:?}"),
-        }
+    fn runtime_function(&self, sym: SymbolId, loc: Loc) -> FunctionValue<'ctx> {
+        self.module
+            .get_function(self.symbol_name(sym))
+            .unwrap_or_ice_with(loc, || {
+                format!(
+                    "`{}` is neither a local nor a runtime function",
+                    self.symbol_name(sym)
+                )
+            })
     }
 
-    fn build_entry_alloca(
-        &self,
-        name: &str,
-        ty: BasicTypeEnum<'ctx>,
-        loc: Loc,
-    ) -> PointerValue<'ctx> {
-        let entry = self
-            .current_fn
-            .get_first_basic_block()
-            .expect("function must have an entry block");
-
-        let tmp_builder = self.ctx.create_builder();
-        match entry.get_first_instruction() {
-            Some(first) => tmp_builder.position_before(&first),
-            None => tmp_builder.position_at_end(entry),
-        }
-
-        tmp_builder
-            .build_alloca(ty, name)
-            .unwrap_or_ice(loc, "build_alloca failed")
-    }
-
-    fn build_return_if_unterminated(&self, ret_val: Option<&dyn BasicValue<'ctx>>, loc: Loc) {
-        let terminated = self
-            .builder
-            .get_insert_block()
-            .is_some_and(|bb| bb.get_terminator().is_some());
-        if !terminated {
-            self.builder
-                .build_return(ret_val)
-                .unwrap_or_ice(loc, "build_return failed");
-        }
+    fn get_runtime_function(&self, name: &str, loc: Loc) -> FunctionValue<'ctx> {
+        self.module.get_function(name).unwrap_or_ice_with(loc, || {
+            format!("runtime function `{name}` was never declared")
+        })
     }
 
     fn declare_runtime_functions(&self) {
@@ -895,6 +1333,9 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             None,
         );
 
+        self.module
+            .add_function("env_alloc", ptr_ty.fn_type(&[i64_ty.into()], false), None);
+
         self.module.add_function(
             "box_bool",
             ptr_ty.fn_type(&[self.ctx.bool_type().into()], false),
@@ -917,6 +1358,12 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         );
 
         self.module.add_function(
+            "box_closure",
+            ptr_ty.fn_type(&[self.clo_st.into()], false),
+            None,
+        );
+
+        self.module.add_function(
             "int_pow",
             self.ctx
                 .i64_type()
@@ -925,15 +1372,175 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         );
     }
 
-    fn finish(self) -> Module<'ctx> {
+    fn build_entry_alloca(
+        &self,
+        name: &str,
+        ty: BasicTypeEnum<'ctx>,
+        loc: Loc,
+    ) -> PointerValue<'ctx> {
+        let entry = self
+            .current_fn
+            .get_first_basic_block()
+            .expect("function must have an entry block");
+
+        let tmp_builder = self.ctx.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => tmp_builder.position_before(&first),
+            None => tmp_builder.position_at_end(entry),
+        }
+
+        tmp_builder
+            .build_alloca(ty, name)
+            .unwrap_or_ice(loc, "build_alloca failed")
+    }
+
+    fn build_return_if_unterminated(&self, ret_val: Option<&dyn BasicValue<'ctx>>, loc: Loc) {
+        let terminated = self
+            .builder
+            .get_insert_block()
+            .is_some_and(|bb| bb.get_terminator().is_some());
+        if !terminated {
+            self.builder
+                .build_return(ret_val)
+                .unwrap_or_ice(loc, "build_return failed");
+        }
+    }
+
+    fn mangle(&self, sym: SymbolId, args: &[MonoTy], ret: &MonoTy) -> String {
+        let mut s = format!("{}#{}", self.symbol_name(sym), sym.index());
+        let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+        s.push('<');
+        s.push_str(&args.join(","));
+        s.push_str(">^");
+        s.push_str(&ret.to_string());
+        s
+    }
+
+    fn symbol_name(&self, sym: SymbolId) -> &str {
+        &self.symbols[sym].node
+    }
+
+    fn unique_name(&mut self, prefix: &str) -> String {
+        let n = self.entry_counter;
+        self.entry_counter += 1;
+        format!("${prefix}{n}")
+    }
+
+    fn into_module(self) -> Module<'ctx> {
         self.build_return_if_unterminated(
             Some(&self.ctx.i32_type().const_int(0, false)),
             Loc::zero(),
         );
         self.module
     }
+}
 
-    fn sym_name(&self, sym: SymbolId) -> &str {
-        &self.symbols[sym].node
+/// Splits a curried function type into its parameter types and final returned value.
+fn arrow_parts(ty: &MonoTy) -> (Vec<&MonoTy>, &MonoTy) {
+    let mut params = Vec::new();
+    let mut cur = ty;
+    while let MonoTy::Arrow { param, ret } = cur {
+        params.push(param.as_ref());
+        cur = ret.as_ref();
     }
+    (params, cur)
+}
+
+/// Collects all free variables that are referenced by `expr`
+fn collect_free_vars(
+    expr: &Located<MonoExpr>,
+    bound: &HashSet<SymbolId>,
+    out: &mut Vec<(SymbolId, MonoTy)>,
+    seen: &mut HashSet<SymbolId>,
+) {
+    match &expr.node.kind {
+        MonoExprKind::Ident(sym) => {
+            if !bound.contains(sym) && seen.insert(*sym) {
+                out.push((*sym, expr.node.ty.clone()));
+            }
+        }
+        MonoExprKind::Lit(_)
+        | MonoExprKind::Instance(_)
+        | MonoExprKind::Param(_)
+        | MonoExprKind::Path { .. } => {}
+        MonoExprKind::Unary { expr, .. }
+        | MonoExprKind::IsNil(expr)
+        | MonoExprKind::Head(expr)
+        | MonoExprKind::Tail(expr) => collect_free_vars(expr, bound, out, seen),
+        MonoExprKind::Binary { left, right, .. } => {
+            collect_free_vars(left, bound, out, seen);
+            collect_free_vars(right, bound, out, seen);
+        }
+        MonoExprKind::Call { function, args } => {
+            collect_free_vars(function, bound, out, seen);
+            for arg in args {
+                collect_free_vars(arg, bound, out, seen);
+            }
+        }
+        MonoExprKind::LetIn {
+            let_sym,
+            let_value,
+            in_body,
+        } => {
+            collect_free_vars(let_value, bound, out, seen);
+            let mut inner = bound.clone();
+            inner.insert(*let_sym);
+            collect_free_vars(in_body, &inner, out, seen);
+        }
+        MonoExprKind::If {
+            branches,
+            otherwise,
+        } => {
+            for (cond, body) in branches {
+                collect_free_vars(cond, bound, out, seen);
+                collect_free_vars(body, bound, out, seen);
+            }
+            collect_free_vars(otherwise, bound, out, seen);
+        }
+        MonoExprKind::ExhaustiveMatch { branches } => {
+            for (cond, body) in branches {
+                collect_free_vars(cond, bound, out, seen);
+                collect_free_vars(body, bound, out, seen);
+            }
+        }
+        MonoExprKind::Lambda { pattern, body } => {
+            let mut inner = bound.clone();
+            pattern_symbols(pattern, &mut inner);
+            collect_free_vars(body, &inner, out, seen);
+        }
+        MonoExprKind::List { elements } => {
+            for element in elements {
+                collect_free_vars(element, bound, out, seen);
+            }
+        }
+    }
+}
+
+fn pattern_symbols(pattern: &Located<Pat>, out: &mut HashSet<SymbolId>) {
+    match &pattern.node {
+        Pat::Any | Pat::EmptyList | Pat::Lit(_) => {}
+        Pat::Param(sym) => {
+            out.insert(*sym);
+        }
+        Pat::Cons { x, xs } => {
+            pattern_symbols(x, out);
+            pattern_symbols(xs, out);
+        }
+        Pat::Group { patterns } => {
+            for p in patterns {
+                pattern_symbols(p, out);
+            }
+        }
+    }
+}
+
+/// Returns the type remaining after applying `n` curried parameters.
+fn ret_after(mut ty: &MonoTy, n: usize) -> &MonoTy {
+    for _ in 0..n {
+        let MonoTy::Arrow { ret, .. } = ty else {
+            break;
+        };
+        ty = ret;
+    }
+    ty
 }

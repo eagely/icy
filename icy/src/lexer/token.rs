@@ -13,6 +13,10 @@ pub enum Token {
     RightBracket,
     LeftParenthesis,
     RightParenthesis,
+    LeftChevron,
+    RightChevron,
+    LeftArrow,
+    RightArrow,
     Plus,
     Minus,
     Star,
@@ -26,9 +30,7 @@ pub enum Token {
     BangEqual,
     Equal,
     EqualEqual,
-    Less,
     LessEqual,
-    Greater,
     GreaterEqual,
     At,
     Colon,
@@ -58,6 +60,10 @@ pub enum TokenKind {
     RightBracket,
     LeftParenthesis,
     RightParenthesis,
+    LeftChevron,
+    RightChevron,
+    LeftArrow,
+    RightArrow,
     Plus,
     Minus,
     Star,
@@ -71,9 +77,7 @@ pub enum TokenKind {
     BangEqual,
     Equal,
     EqualEqual,
-    Less,
     LessEqual,
-    Greater,
     GreaterEqual,
     At,
     Colon,
@@ -104,6 +108,8 @@ impl Token {
             Self::RightBracket => TokenKind::RightBracket,
             Self::LeftParenthesis => TokenKind::LeftParenthesis,
             Self::RightParenthesis => TokenKind::RightParenthesis,
+            Self::LeftArrow => TokenKind::LeftArrow,
+            Self::RightArrow => TokenKind::RightArrow,
             Self::Plus => TokenKind::Plus,
             Self::Minus => TokenKind::Minus,
             Self::Star => TokenKind::Star,
@@ -117,9 +123,9 @@ impl Token {
             Self::BangEqual => TokenKind::BangEqual,
             Self::Equal => TokenKind::Equal,
             Self::EqualEqual => TokenKind::EqualEqual,
-            Self::Less => TokenKind::Less,
+            Self::LeftChevron => TokenKind::LeftChevron,
             Self::LessEqual => TokenKind::LessEqual,
-            Self::Greater => TokenKind::Greater,
+            Self::RightChevron => TokenKind::RightChevron,
             Self::GreaterEqual => TokenKind::GreaterEqual,
             Self::At => TokenKind::At,
             Self::Colon => TokenKind::Colon,
@@ -152,6 +158,8 @@ impl Display for Token {
             Self::RightBracket => write!(f, "]"),
             Self::LeftParenthesis => write!(f, "("),
             Self::RightParenthesis => write!(f, ")"),
+            Self::LeftArrow => write!(f, "<-"),
+            Self::RightArrow => write!(f, "->"),
             Self::Plus => write!(f, "+"),
             Self::Minus => write!(f, "-"),
             Self::Star => write!(f, "*"),
@@ -165,9 +173,9 @@ impl Display for Token {
             Self::BangEqual => write!(f, "!="),
             Self::Equal => write!(f, "="),
             Self::EqualEqual => write!(f, "=="),
-            Self::Less => write!(f, "<"),
+            Self::LeftChevron => write!(f, "<"),
             Self::LessEqual => write!(f, "<="),
-            Self::Greater => write!(f, ">"),
+            Self::RightChevron => write!(f, ">"),
             Self::GreaterEqual => write!(f, ">="),
             Self::At => write!(f, "@"),
             Self::Colon => write!(f, ":"),
@@ -218,9 +226,9 @@ impl TokenKind {
                 | Self::BangEqual
                 | Self::Equal
                 | Self::EqualEqual
-                | Self::Less
+                | Self::LeftChevron
                 | Self::LessEqual
-                | Self::Greater
+                | Self::RightChevron
                 | Self::GreaterEqual
                 | Self::At
                 | Self::Colon

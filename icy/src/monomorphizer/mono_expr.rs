@@ -12,10 +12,16 @@ pub struct MonoExpr {
     pub ty: MonoTy,
 }
 
+/// A fully monomorphized instantiation of a generic function.
+///
+/// `ret` is part of the instance's identity because two uses can agree on the
+/// argument types yet expect different results, for example when only the
+/// return type is generic.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instance {
     pub sym: SymbolId,
     pub args: Vec<MonoTy>,
+    pub ret: MonoTy,
 }
 
 #[derive(Clone, Debug)]

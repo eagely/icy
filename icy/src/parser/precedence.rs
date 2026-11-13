@@ -23,9 +23,9 @@ impl From<TokenKind> for Precedence {
             TokenKind::If => Self::Conditional,
             TokenKind::BangEqual
             | TokenKind::EqualEqual
-            | TokenKind::Less
+            | TokenKind::LeftChevron
             | TokenKind::LessEqual
-            | TokenKind::Greater
+            | TokenKind::RightChevron
             | TokenKind::GreaterEqual => Self::Comparison,
             TokenKind::Plus | TokenKind::Minus => Self::Term,
             TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Self::Factor,

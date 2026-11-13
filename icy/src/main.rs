@@ -32,7 +32,7 @@ struct Args {
     #[arg(required = true, value_name = "FILE")]
     inputs: Vec<PathBuf>,
 
-    /// Print intermediate representatons to stderr
+    /// Print intermediate representations to stderr
     #[arg(long, short, value_enum, value_delimiter = ',')]
     dump: Vec<Stage>,
 

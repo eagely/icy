@@ -184,7 +184,7 @@ impl Modules {
             }
         }
 
-        let mono_stmts = monomorphizer::monomorphize(cir_stmts, &self.symbols);
+        let mono_stmts = monomorphizer::monomorphize(cir_stmts);
         if self.dumping(Stage::Mono) {
             Stage::Mono.section(out, self.display_path(path));
             for s in &mono_stmts {

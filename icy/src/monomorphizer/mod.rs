@@ -16,20 +16,16 @@ use crate::{
     model::{Located, LocatedExt as _, Ty, TyVar},
     resolver::SymbolId,
 };
-use index_vec::IndexVec;
 use std::collections::{HashMap, HashSet};
 
-pub fn monomorphize<'t>(
-    stmts: Vec<Located<CirStmt>>,
-    symbols: &'t IndexVec<SymbolId, Located<String>>,
-) -> Vec<Located<MonoStmt>> {
-    let (templates, concrete) = split_templates(stmts);
-    Monomorphizer::new(symbols, &templates).run(concrete)
+pub fn monomorphize(stmts: Vec<Located<CirStmt>>) -> Vec<Located<MonoStmt>> {
+    let (templates, concrete, stmts) = split_templates(stmts);
+    Monomorphizer::new(&templates, &concrete).run(stmts)
 }
 
-struct Monomorphizer<'t> {
-    symbols: &'t IndexVec<SymbolId, Located<String>>,
-    templates: &'t HashMap<SymbolId, Located<Template>>,
+struct Monomorphizer<'a> {
+    templates: &'a HashMap<SymbolId, Located<Template>>,
+    concrete: &'a HashMap<SymbolId, ConcreteSignature>,
     instance_cache: HashSet<Instance>,
     generated: Vec<Located<MonoStmt>>,
 }
@@ -40,14 +36,14 @@ struct Template {
     body: Located<CirExpr>,
 }
 
-impl<'t> Monomorphizer<'t> {
+impl<'a> Monomorphizer<'a> {
     fn new(
-        symbols: &'t IndexVec<SymbolId, Located<String>>,
-        templates: &'t HashMap<SymbolId, Located<Template>>,
+        templates: &'a HashMap<SymbolId, Located<Template>>,
+        concrete: &'a HashMap<SymbolId, ConcreteSignature>,
     ) -> Self {
         Self {
-            symbols,
             templates,
+            concrete,
             instance_cache: HashSet::new(),
             generated: Vec::new(),
         }
@@ -106,13 +102,18 @@ impl<'t> Monomorphizer<'t> {
         let mono_kind = match kind {
             CirExprKind::Lit(value) => MonoExprKind::Lit(value),
             CirExprKind::Ident(sym) => {
-                self.templates
-                    .get(&sym)
-                    .cloned()
-                    .map_or(MonoExprKind::Ident(sym), |template| {
-                        let use_ty = to_mono_ty(&ty, subst);
-                        MonoExprKind::Instance(self.instantiate(sym, &template, &use_ty))
+                if let Some(template) = self.templates.get(&sym).cloned() {
+                    let use_ty = to_mono_ty(&ty, subst);
+                    MonoExprKind::Instance(self.instantiate(sym, &template, &use_ty))
+                } else if let Some(sig) = self.concrete.get(&sym) {
+                    MonoExprKind::Instance(Instance {
+                        sym,
+                        args: sig.params.clone(),
+                        ret: sig.ret.clone(),
                     })
+                } else {
+                    MonoExprKind::Ident(sym)
+                }
             }
             CirExprKind::Param(i) => MonoExprKind::Param(i),
             CirExprKind::Unary { op, expr } => MonoExprKind::Unary {
@@ -207,14 +208,15 @@ impl<'t> Monomorphizer<'t> {
         unify_one(&full, use_ty, &mut subst);
 
         let args: Vec<_> = sig.params.iter().map(|t| to_mono_ty(t, &subst)).collect();
+        let ret = to_mono_ty(&template.node.sig.ret, &subst);
         let instance = Instance {
             sym,
             args: args.clone(),
+            ret: ret.clone(),
         };
 
         if self.instance_cache.insert(instance.clone()) {
             let body = self.rewrite_expr(template.node.body.clone(), &subst);
-            let ret = to_mono_ty(&template.node.sig.ret, &subst);
 
             self.generated.push(
                 MonoStmt::Function(MonoFunction {
@@ -231,9 +233,14 @@ impl<'t> Monomorphizer<'t> {
 
 fn split_templates(
     stmts: Vec<Located<CirStmt>>,
-) -> (HashMap<SymbolId, Located<Template>>, Vec<Located<CirStmt>>) {
+) -> (
+    HashMap<SymbolId, Located<Template>>,
+    HashMap<SymbolId, ConcreteSignature>,
+    Vec<Located<CirStmt>>,
+) {
     let mut templates = HashMap::new();
-    let concrete = stmts
+    let mut concrete = HashMap::new();
+    let out = stmts
         .into_iter()
         .filter_map(|stmt| match stmt.node {
             CirStmt::Function(CirFunction { sym, sig, body })
@@ -242,15 +249,31 @@ fn split_templates(
                 templates.insert(sym, Template { sig, body }.at(stmt.loc));
                 None
             }
-            CirStmt::Block(inner) => {
-                let (inner_templates, inner_concrete) = split_templates(inner);
-                templates.extend(inner_templates);
-                Some(CirStmt::Block(inner_concrete).at(stmt.loc))
+            CirStmt::Function(ref f) => {
+                concrete.insert(
+                    f.sym,
+                    ConcreteSignature {
+                        params: f
+                            .sig
+                            .params
+                            .iter()
+                            .map(|t| to_mono_ty(t, &HashMap::new()))
+                            .collect(),
+                        ret: to_mono_ty(&f.sig.ret, &HashMap::new()),
+                    },
+                );
+                Some(stmt)
             }
-            _ => Some(stmt),
+            CirStmt::Block(inner) => {
+                let (t, c, o) = split_templates(inner);
+                templates.extend(t);
+                concrete.extend(c);
+                Some(CirStmt::Block(o).at(stmt.loc))
+            }
+            CirStmt::Expr(_) => Some(stmt),
         })
         .collect();
-    (templates, concrete)
+    (templates, concrete, out)
 }
 
 fn to_mono_ty(ty: &Ty, subst: &HashMap<TyVar, MonoTy>) -> MonoTy {

@@ -322,7 +322,6 @@ impl Resolver<'_> {
         pats.into_iter().map(|p| apply_ids(p, &ids)).collect()
     }
 
-    // mint an id for each Param(name) to turn it into Param(symbol id)
     fn bind_names(&mut self, names: Vec<Located<String>>) -> HashMap<String, SymbolId> {
         let mut ids = HashMap::with_capacity(names.len());
         for name in names {
@@ -385,7 +384,6 @@ impl Resolver<'_> {
     }
 }
 
-// resolve each Param(name) to a Param(symbol id)
 fn apply_ids(pat: Located<UnresolvedPat>, ids: &HashMap<String, SymbolId>) -> Result<Located<Pat>> {
     let loc = pat.loc;
     let node = match pat.node {

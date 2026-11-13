@@ -64,11 +64,13 @@ fn write_expr(
         MonoExprKind::Ident(sym) => write_sym(f, syms, *sym)?,
         MonoExprKind::Instance(instance) => {
             write_sym(f, syms, instance.sym)?;
-            write!(f, " @ [")?;
-            for a in &instance.args[..instance.args.len() - 1] {
-                write!(f, "{a} -> ")?;
+            if let Some((last, init)) = instance.args.split_last() {
+                write!(f, " @ [")?;
+                for a in init {
+                    write!(f, "{a} -> ")?;
+                }
+                write!(f, "{last}]")?;
             }
-            write!(f, "{}]", instance.args.last().unwrap())?;
         }
         MonoExprKind::Param(index) => write!(f, "param{index}")?,
         MonoExprKind::List { elements } => {

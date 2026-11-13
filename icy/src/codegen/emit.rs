@@ -73,7 +73,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
             format!("failed to locate the compiler executable: {e}")
         )
     })?;
-    let mut lib_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut lib_dir = exe.parent().map_or_default(Path::to_path_buf);
     if lib_dir.file_name().is_some_and(|n| n == "deps") {
         lib_dir.pop();
     }

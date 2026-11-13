@@ -144,13 +144,10 @@ impl Parser {
         }
     }
 
-    fn looks_like_definition(&mut self) -> bool {
-        if !self.current_is(TokenKind::Ident) {
-            return false;
-        }
-
+    /// Checks whether the upcoming tokens form a sequence of patterns followed by `terminator`.
+    /// Does not consume tokens.
+    fn lookahead_patterns(&mut self, terminator: TokenKind) -> bool {
         let saved = self.index;
-        self.advance();
 
         let mut ok = true;
         while self
@@ -163,9 +160,25 @@ impl Parser {
             }
         }
 
-        let result = ok && self.current_is(TokenKind::Equal);
+        let result = ok && self.current_is(terminator);
         self.index = saved;
         result
+    }
+
+    fn looks_like_definition(&mut self) -> bool {
+        if !self.current_is(TokenKind::Ident) {
+            return false;
+        }
+
+        let saved = self.index;
+        self.advance();
+        let result = self.lookahead_patterns(TokenKind::Equal);
+        self.index = saved;
+        result
+    }
+
+    fn looks_like_lambda(&mut self) -> bool {
+        self.lookahead_patterns(TokenKind::RightArrow)
     }
 
     fn parse_stmt(&mut self) -> Result<Located<UnresolvedStmt>> {
@@ -403,7 +416,7 @@ impl Parser {
             patterns.push(pattern);
         }
 
-        try_consume!(self, TokenKind::Dollar);
+        try_consume!(self, TokenKind::RightArrow);
 
         let body = self.parse_expr(Precedence::None)?;
         let mut curried = body;
@@ -471,6 +484,10 @@ impl Parser {
     fn parse_prefix(&mut self) -> Result<Located<UnresolvedExpr>> {
         let token = self.current_or_eof()?;
 
+        if token.node.kind().can_start_pattern() && self.looks_like_lambda() {
+            return self.parse_lambda();
+        }
+
         match token.node {
             Token::Bang => {
                 self.advance();
@@ -493,19 +510,11 @@ impl Parser {
                 .at(loc))
             }
             Token::Ident(name) => {
-                if self.tokens[self.index..]
-                    .iter()
-                    .find(|t| !t.node.kind().can_start_pattern())
-                    .is_some_and(|t| t.node == Token::Dollar)
-                {
-                    self.parse_lambda()
+                self.advance();
+                if self.current_is(TokenKind::Dot) {
+                    self.parse_path(name.at(token.loc))
                 } else {
-                    self.advance();
-                    if self.current_is(TokenKind::Dot) {
-                        self.parse_path(name.at(token.loc))
-                    } else {
-                        Ok(UnresolvedExpr::Ident(name).at(token.loc))
-                    }
+                    Ok(UnresolvedExpr::Ident(name).at(token.loc))
                 }
             }
             Token::LeftParenthesis => {
@@ -567,9 +576,9 @@ impl Parser {
             Token::Caret => BinOp::Xor,
             Token::BangEqual => BinOp::Ne,
             Token::EqualEqual => BinOp::Eq,
-            Token::Greater => BinOp::Gt,
+            Token::RightChevron => BinOp::Gt,
             Token::GreaterEqual => BinOp::Ge,
-            Token::Less => BinOp::Lt,
+            Token::LeftChevron => BinOp::Lt,
             Token::LessEqual => BinOp::Le,
             _ => {
                 return err!(

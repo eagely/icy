@@ -22,8 +22,8 @@ pub fn lower(
     cir.lower_stmts(stmts)
 }
 
-struct Cir<'sym> {
-    symbols: &'sym IndexVec<SymbolId, Located<String>>,
+struct Cir<'a> {
+    symbols: &'a IndexVec<SymbolId, Located<String>>,
 }
 
 impl<'sym> Cir<'sym> {
@@ -97,7 +97,8 @@ impl<'sym> Cir<'sym> {
                 otherwise,
             } => self.lower_if(branches, *otherwise, ty, loc),
             TypedExprKind::List { elements } => self.lower_list(elements, ty, loc),
-            TypedExprKind::Lambda { .. } | TypedExprKind::Path { .. } => {
+            TypedExprKind::Lambda { pattern, body } => self.lower_lambda(pattern, *body, ty, loc),
+            TypedExprKind::Path { .. } => {
                 todo!()
             }
         }
@@ -189,6 +190,23 @@ impl<'sym> Cir<'sym> {
         CirExpr::new(
             CirExprKind::List {
                 elements: elements.into_iter().map(|e| self.lower_expr(e)).collect(),
+            },
+            ty,
+        )
+        .at(loc)
+    }
+
+    fn lower_lambda(
+        &self,
+        pattern: Located<Pat>,
+        body: Located<TypedExpr>,
+        ty: Ty,
+        loc: Loc,
+    ) -> Located<CirExpr> {
+        CirExpr::new(
+            CirExprKind::Lambda {
+                pattern,
+                body: Box::new(self.lower_expr(body)),
             },
             ty,
         )

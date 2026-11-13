@@ -113,7 +113,13 @@ impl Lexer {
             '^' => Token::Caret,
             '|' => Token::Pipe,
             '+' => Token::Plus,
-            '-' => Token::Minus,
+            '-' => {
+                if self.consume('>') {
+                    Token::RightArrow
+                } else {
+                    Token::Minus
+                }
+            }
             '*' => {
                 if self.consume('*') {
                     Token::StarStar
@@ -133,15 +139,17 @@ impl Lexer {
             '<' => {
                 if self.consume('=') {
                     Token::LessEqual
+                } else if self.consume('-') {
+                    Token::LeftArrow
                 } else {
-                    Token::Less
+                    Token::LeftChevron
                 }
             }
             '>' => {
                 if self.consume('=') {
                     Token::GreaterEqual
                 } else {
-                    Token::Greater
+                    Token::RightChevron
                 }
             }
             '@' => Token::At,

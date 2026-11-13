@@ -43,9 +43,9 @@ pub struct CheckResult {
     pub warnings: Vec<Warning>,
 }
 
-pub fn check<'sym>(
+pub fn check(
     resolved: Resolved,
-    symbols: &'sym IndexVec<SymbolId, Located<String>>,
+    symbols: &IndexVec<SymbolId, Located<String>>,
     deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
 ) -> CheckResult {
     let Resolved {
