@@ -34,26 +34,26 @@ println (if isPrime 2147483647 then "prime" else "not prime");
 > [!IMPORTANT]
 > Ensure you have [Rust](https://www.rust-lang.org/), [Cargo](https://crates.io/) and [LLVM](https://llvm.org/) installed.
 
-```console
+```sh
 git clone https://codeberg.org/eagely/icy && cd icy
 ```
 
 Run a file immediately:
-```console
+```sh
 cargo run -- <FILE> --run
 ```
 
 More info:
-```console
+```sh
 cargo run -- --help
 ```
 
 Optionally, you can add the icy compiler to your path:
-```
+```sh
 cargo build --release && export PATH="$PWD/target/release:$PATH"
 ```
 
 After that:
-```
+```sh
 icy --help
 ```
