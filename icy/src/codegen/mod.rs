@@ -154,7 +154,10 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let func_val = self
             .module
             .get_function(&self.mangle(sym, args, ret))
-            .expect("function should have been declared in the first codegen pass");
+            .unwrap_or_ice(
+                loc,
+                "function should have been declared in the first codegen pass",
+            );
 
         let saved_vars = std::mem::take(&mut self.vars);
         let saved_fn = self.current_fn;
@@ -1381,7 +1384,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let entry = self
             .current_fn
             .get_first_basic_block()
-            .expect("function must have an entry block");
+            .unwrap_or_ice(loc, "function must have an entry block");
 
         let tmp_builder = self.ctx.create_builder();
         match entry.get_first_instruction() {

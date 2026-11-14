@@ -125,9 +125,10 @@ impl Modules {
                 format!("Could not read file {:?}: {e}", self.display_path(path)),
             )
         })?;
-        let base = path
-            .parent()
-            .expect("successfully-read file path always has a parent directory");
+        let base = path.parent().unwrap_or_ice(
+            loc,
+            "a successfully-read file path must have a parent directory",
+        );
         let tokens = lexer::lex(&source)?;
         let mut ast = parser::parse(tokens)?;
 
