@@ -13,6 +13,8 @@ Icy is a purely functional programming language built in Rust which compiles to 
 
 ---
 
+## Examples
+
 ### Hello World
 ```hs
 print "Hello World"
@@ -35,22 +37,7 @@ println (if isPrime 2147483647 then "prime" else "not prime");
 > Ensure you have [Rust](https://www.rust-lang.org/), [Cargo](https://crates.io/) and [LLVM](https://llvm.org/) installed.
 
 ```sh
-git clone https://codeberg.org/eagely/icy && cd icy
-```
-
-Run a file immediately:
-```sh
-cargo run -- <FILE> --run
-```
-
-More info:
-```sh
-cargo run -- --help
-```
-
-Optionally, you can add the icy compiler to your path:
-```sh
-cargo build --release && export PATH="$PWD/target/release:$PATH"
+git clone https://codeberg.org/eagely/icy && cd icy && make install-release
 ```
 
 After that:

@@ -1,4 +1,4 @@
-use std::slice;
+use std::{io::Write as _, slice};
 
 #[repr(C)]
 pub struct Str {
@@ -25,7 +25,11 @@ pub extern "C" fn println(s: Str) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn print(s: Str) {
-    print!("{}", unsafe { s.as_rust_str() });
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(unsafe { s.as_rust_str() }.as_bytes())
+        .expect("failed to write to stdout");
+    stdout.flush().expect("failed to flush stdout");
 }
 
 #[unsafe(no_mangle)]
