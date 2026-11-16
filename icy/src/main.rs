@@ -2,6 +2,7 @@ mod checker;
 mod cir;
 mod codegen;
 mod diagnostics;
+mod intrinsics;
 mod lexer;
 mod model;
 mod modules;

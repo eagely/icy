@@ -155,6 +155,7 @@ impl Modules {
         }
 
         let resolved = resolver::resolve(ast, &mut self.symbols)?;
+        let intrinsics = resolved.intrinsics();
         if self.dumping(Stage::Resolver) {
             Stage::Resolver.section(out, self.display_path(path));
             for s in &resolved.ast {
@@ -185,7 +186,7 @@ impl Modules {
             }
         }
 
-        let mono_stmts = monomorphizer::monomorphize(cir_stmts);
+        let mono_stmts = monomorphizer::monomorphize(cir_stmts, &intrinsics);
         if self.dumping(Stage::Mono) {
             Stage::Mono.section(out, self.display_path(path));
             for s in &mono_stmts {

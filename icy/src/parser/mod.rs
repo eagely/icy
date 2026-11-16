@@ -13,7 +13,7 @@ pub use unresolved_pat::UnresolvedPat;
 pub use unresolved_stmt::UnresolvedStmt;
 
 use crate::{
-    diagnostics::{ErrorKind, Result},
+    diagnostics::{ErrorKind, Result, UnwrapOrIce as _},
     err,
     lexer::{Token, TokenKind},
     model::{BinOp, Lit, Loc, Located, LocatedExt as _, Ty, TyVar, UnaryOp},
@@ -337,47 +337,57 @@ impl Parser {
 
     fn parse_single_pattern(&mut self) -> Result<Located<UnresolvedPat>> {
         let c = self.current_or_eof()?;
-        let base = match c.node {
+        match c.node {
             Token::Underscore => {
                 self.advance();
-                UnresolvedPat::Any.at(c.loc)
+                Ok(UnresolvedPat::Any.at(c.loc))
             }
             Token::Ident(name) => {
                 self.advance();
-                UnresolvedPat::Param(name).at(c.loc)
+                Ok(UnresolvedPat::Param(name).at(c.loc))
             }
             Token::Lit(value) => {
                 self.advance();
-                UnresolvedPat::Lit(value).at(c.loc)
+                Ok(UnresolvedPat::Lit(value).at(c.loc))
             }
             Token::LeftBracket if self.next_is(1, TokenKind::RightBracket) => {
                 self.advance();
                 self.advance();
-                UnresolvedPat::EmptyList.at(c.loc)
+                Ok(UnresolvedPat::EmptyList.at(c.loc))
             }
             Token::LeftParenthesis => {
                 self.advance();
-                let inner = self.parse_pattern()?;
+                let inner = if self.current_is_cons_pattern() {
+                    self.parse_cons_pattern()?
+                } else {
+                    self.parse_pattern()?
+                };
                 try_consume!(self, TokenKind::RightParenthesis);
-                inner
+                Ok(inner)
             }
-            _ => {
-                return err!(ErrorKind::NotAPattern, c.loc);
-            }
-        };
-
-        if self.current_is(TokenKind::Colon) {
-            self.advance();
-            let xs = self.parse_single_pattern()?;
-            let loc = base.loc.merge(xs.loc);
-            Ok(UnresolvedPat::Cons {
-                x: Box::new(base),
-                xs: Box::new(xs),
-            }
-            .at(loc))
-        } else {
-            Ok(base)
+            _ => err!(ErrorKind::NotAPattern, c.loc),
         }
+    }
+
+    fn current_is_cons_pattern(&self) -> bool {
+        self.current()
+            .is_some_and(|t| matches!(t.node, Token::Ident(ref name) if name == "cons"))
+            && self
+                .next(1)
+                .is_some_and(|t| t.node.kind().can_start_pattern())
+    }
+
+    fn parse_cons_pattern(&mut self) -> Result<Located<UnresolvedPat>> {
+        let loc = self.current_loc()?;
+        self.advance();
+        let x = self.parse_single_pattern()?;
+        let xs = self.parse_single_pattern()?;
+        let loc = loc.merge(xs.loc);
+        Ok(UnresolvedPat::Cons {
+            x: Box::new(x),
+            xs: Box::new(xs),
+        }
+        .at(loc))
     }
 
     fn parse_definition(&mut self) -> Result<Located<UnresolvedStmt>> {
@@ -442,8 +452,9 @@ impl Parser {
             segments.push(next);
         }
 
-        // safe to unwrap because there is at least one item in segments after first was pushed into it
-        let item = segments.pop().unwrap();
+        let item = segments
+            .pop()
+            .unwrap_or_ice(loc, "there should always be at least one item in segments");
         let loc = loc.merge(item.loc);
 
         Ok(UnresolvedExpr::Path { segments, item }.at(loc))

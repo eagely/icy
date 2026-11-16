@@ -160,9 +160,10 @@ fn pat(f: &mut Formatter<'_>, p: &UnresolvedPat, atom: bool) -> fmt::Result {
             if atom {
                 write!(f, "(")?;
             }
+            write!(f, "cons ")?;
             pat(f, &x.node, true)?;
-            write!(f, ":")?;
-            pat(f, &xs.node, false)?;
+            write!(f, " ")?;
+            pat(f, &xs.node, true)?;
             if atom {
                 write!(f, ")")?;
             }

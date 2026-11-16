@@ -1,4 +1,4 @@
-use std::{io::Write as _, slice};
+use std::slice;
 
 #[repr(C)]
 pub struct Str {
@@ -7,7 +7,7 @@ pub struct Str {
 }
 
 impl Str {
-    unsafe fn as_rust_str(&self) -> &str {
+    pub(crate) unsafe fn as_rust_str(&self) -> &str {
         let bytes = unsafe {
             slice::from_raw_parts(
                 self.data,
@@ -16,20 +16,6 @@ impl Str {
         };
         std::str::from_utf8(bytes).unwrap()
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn println(s: Str) {
-    println!("{}", unsafe { s.as_rust_str() });
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn print(s: Str) {
-    let mut stdout = std::io::stdout().lock();
-    stdout
-        .write_all(unsafe { s.as_rust_str() }.as_bytes())
-        .expect("failed to write to stdout");
-    stdout.flush().expect("failed to flush stdout");
 }
 
 #[unsafe(no_mangle)]

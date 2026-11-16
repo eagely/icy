@@ -13,13 +13,28 @@ pub use print::Pretty;
 use crate::{
     checker::GenericSignature,
     cir::{CirExpr, CirExprKind, CirFunction, CirStmt},
-    model::{Located, LocatedExt as _, Ty, TyVar},
+    intrinsics::Intrinsic,
+    model::{Loc, Located, LocatedExt as _, Ty, TyVar},
     resolver::SymbolId,
 };
 use std::collections::{HashMap, HashSet};
 
-pub fn monomorphize(stmts: Vec<Located<CirStmt>>) -> Vec<Located<MonoStmt>> {
-    let (templates, concrete, stmts) = split_templates(stmts);
+pub fn monomorphize(
+    stmts: Vec<Located<CirStmt>>,
+    intrinsics: &HashMap<Intrinsic, SymbolId>,
+) -> Vec<Located<MonoStmt>> {
+    let (mut templates, concrete, stmts) = split_templates(stmts);
+    for (&intrinsic, &sym) in intrinsics {
+        let definition = intrinsic.definition(Loc::zero());
+        templates.insert(
+            sym,
+            Template {
+                sig: definition.signature,
+                body: definition.body,
+            }
+            .at(Loc::zero()),
+        );
+    }
     Monomorphizer::new(&templates, &concrete).run(stmts)
 }
 
@@ -170,13 +185,20 @@ impl<'a> Monomorphizer<'a> {
                     .map(|(c, b)| (self.rewrite_expr(c, subst), self.rewrite_expr(b, subst)))
                     .collect(),
             },
-
             CirExprKind::Call { function, args } => MonoExprKind::Call {
                 function: Box::new(self.rewrite_expr(*function, subst)),
                 args: args
                     .into_iter()
                     .map(|a| self.rewrite_expr(a, subst))
                     .collect(),
+            },
+            CirExprKind::Cons { head, tail } => MonoExprKind::Cons {
+                head: Box::new(self.rewrite_expr(*head, subst)),
+                tail: Box::new(self.rewrite_expr(*tail, subst)),
+            },
+            CirExprKind::Print { value, newline } => MonoExprKind::Print {
+                value: Box::new(self.rewrite_expr(*value, subst)),
+                newline,
             },
         };
 

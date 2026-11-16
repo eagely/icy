@@ -1,5 +1,0 @@
-hasDivisor n d = if d * d > n then false
-                 elif n % d == 0 then true
-                 else hasDivisor n (d + 1);
-isPrime n = (n > 1) & !(hasDivisor n 2);
-println (if isPrime 2147483647 then "prime" else "not prime");

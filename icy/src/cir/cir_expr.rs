@@ -54,6 +54,16 @@ pub enum CirExprKind {
         module: Rc<Path>,
         item: Located<String>,
     },
+
+    // intrinsics
+    Cons {
+        head: Box<Located<CirExpr>>,
+        tail: Box<Located<CirExpr>>,
+    },
+    Print {
+        value: Box<Located<CirExpr>>,
+        newline: bool,
+    },
 }
 
 impl CirExpr {

@@ -141,9 +141,10 @@ fn write_pat(f: &mut Formatter<'_>, syms: &Symbols, pat: &Pat, atom: bool) -> fm
             if atom {
                 write!(f, "(")?;
             }
+            write!(f, "cons ")?;
             write_pat(f, syms, &x.node, true)?;
-            write!(f, ":")?;
-            write_pat(f, syms, &xs.node, false)?;
+            write!(f, " ")?;
+            write_pat(f, syms, &xs.node, true)?;
             if atom {
                 write!(f, ")")?;
             }

@@ -18,6 +18,7 @@ pub use symbol::Symbol;
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     err,
+    intrinsics::Intrinsic,
     model::{Loc, Located, LocatedExt as _, Pat},
     parser::{Clause, UnresolvedExpr, UnresolvedPat, UnresolvedStmt},
     resolver::{
@@ -35,7 +36,18 @@ pub struct Resolved {
     pub builtins: HashMap<&'static str, SymbolId>,
 }
 
-const BUILTINS: &[&str] = &["print", "println"];
+impl Resolved {
+    pub fn intrinsics(&self) -> HashMap<Intrinsic, SymbolId> {
+        Intrinsic::ALL
+            .iter()
+            .filter_map(|&intrinsic| {
+                self.builtins
+                    .get(intrinsic.name())
+                    .map(|&sym| (intrinsic, sym))
+            })
+            .collect()
+    }
+}
 
 pub fn resolve(
     stmts: Vec<Located<UnresolvedStmt>>,
@@ -49,9 +61,10 @@ pub fn resolve(
         scopes,
         current: root,
     };
-    let builtins = BUILTINS
+    let builtins = Intrinsic::ALL
         .iter()
-        .map(|&name| {
+        .map(|intrinsic| {
+            let name = intrinsic.name();
             let sym = resolver.insert(name.to_string(), Symbol::Function, Loc::zero(), true);
             (name, sym)
         })

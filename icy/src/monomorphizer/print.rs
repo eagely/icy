@@ -153,6 +153,16 @@ fn write_expr(
         MonoExprKind::Path { module, item } => {
             write!(f, "{}.{}", module.display(), item.node)?;
         }
+        MonoExprKind::Cons { head, tail } => {
+            write!(f, "cons ")?;
+            write_expr(f, syms, &head.node, depth, 1)?;
+            write!(f, " ")?;
+            write_expr(f, syms, &tail.node, depth, 1)?;
+        }
+        MonoExprKind::Print { value, newline } => {
+            write!(f, "{} ", if *newline { "println" } else { "print" })?;
+            write_expr(f, syms, &value.node, depth, 1)?;
+        }
     }
 
     write!(f, " : {}", expr.ty)?;

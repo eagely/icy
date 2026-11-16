@@ -1,4 +1,4 @@
-use crate::{checker::Scheme, model::Ty, resolver::SymbolId};
+use crate::{checker::Scheme, intrinsics::Intrinsic, model::Ty, resolver::SymbolId};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub struct TyEnv {
@@ -10,20 +10,9 @@ impl TyEnv {
     pub fn root(builtins: &HashMap<&'static str, SymbolId>) -> Rc<RefCell<Self>> {
         let mut bindings = HashMap::new();
 
-        bindings.insert(
-            builtins["print"],
-            Scheme::mono(Ty::Arrow {
-                param: Box::new(Ty::Str),
-                ret: Box::new(Ty::Unit),
-            }),
-        );
-        bindings.insert(
-            builtins["println"],
-            Scheme::mono(Ty::Arrow {
-                param: Box::new(Ty::Str),
-                ret: Box::new(Ty::Unit),
-            }),
-        );
+        for &intrinsic in Intrinsic::ALL {
+            bindings.insert(builtins[intrinsic.name()], intrinsic.scheme());
+        }
 
         Rc::new(RefCell::new(Self {
             bindings: HashMap::new(),

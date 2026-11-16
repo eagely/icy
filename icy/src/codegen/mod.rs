@@ -37,6 +37,7 @@ struct Codegen<'sym, 'ctx> {
     module: Module<'ctx>,
     builder: Builder<'ctx>,
     vars: HashMap<SymbolId, (PointerValue<'ctx>, BasicTypeEnum<'ctx>)>,
+    list_printers: HashMap<MonoTy, FunctionValue<'ctx>>,
     current_fn: FunctionValue<'ctx>,
     str_st: BasicTypeEnum<'ctx>,
     cons_st: BasicTypeEnum<'ctx>,
@@ -77,6 +78,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             module,
             builder,
             vars: HashMap::new(),
+            list_printers: HashMap::new(),
             current_fn: fn_main,
             str_st,
             cons_st,
@@ -185,48 +187,41 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         } = expr;
         match kind {
             MonoExprKind::Lit(v) => self.codegen_literal(v, *loc),
-
             MonoExprKind::Ident(sym) => Ok(self.codegen_ident(*sym, ty, *loc)),
-
             MonoExprKind::Instance(instance) => Ok(self.codegen_instance(instance, ty, *loc)),
-
             MonoExprKind::Param(i) => Ok(self.get_param(*i, *loc)),
-
             MonoExprKind::LetIn {
                 let_sym: let_name,
                 let_value,
                 in_body,
             } => self.codegen_let(*let_name, let_value, in_body, *loc),
-
             MonoExprKind::Unary { op, expr } => {
                 let val = self.codegen_expr(expr)?;
                 Ok(self.codegen_unary_op(*op, val, &expr.node.ty, *loc))
             }
-
             MonoExprKind::Binary { left, op, right } => {
                 let lval = self.codegen_expr(left)?;
                 let rval = self.codegen_expr(right)?;
                 Ok(self.codegen_binary_op(*op, lval, rval, &left.node.ty, *loc))
             }
-
             MonoExprKind::Call { function, args } => self.codegen_call(function, args, *loc),
-
             MonoExprKind::If {
                 branches,
                 otherwise,
             } => self.codegen_branches(branches, Some(otherwise), ty, *loc),
-
             MonoExprKind::ExhaustiveMatch { branches } => {
                 self.codegen_branches(branches, None, ty, *loc)
             }
-
             MonoExprKind::List { elements } => self.codegen_list_literal(elements, *loc),
             MonoExprKind::IsNil(expr) => self.codegen_is_nil(expr, *loc),
             MonoExprKind::Head(expr) => self.codegen_head(expr, ty, *loc),
             MonoExprKind::Tail(expr) => self.codegen_tail(expr, *loc),
-
             MonoExprKind::Lambda { pattern, body } => self.codegen_lambda(pattern, body, ty, *loc),
             MonoExprKind::Path { .. } => todo!(),
+            MonoExprKind::Cons { head, tail } => self.codegen_cons_intrinsic(head, tail, *loc),
+            MonoExprKind::Print { value, newline } => {
+                self.codegen_print_intrinsic(value, *newline, *loc)
+            }
         }
     }
 
@@ -693,6 +688,216 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         Ok(tail)
     }
 
+    fn codegen_cons_intrinsic(
+        &mut self,
+        head: &Located<MonoExpr>,
+        tail: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let head_val = self.codegen_expr(head)?;
+        let tail_val = self.codegen_expr(tail)?;
+        let boxed = self.box_to_ptr(head_val, &head.node.ty, head.loc);
+        let cons_alloc = self.get_runtime_function("cons_alloc", loc);
+        let call = self
+            .builder
+            .build_call(cons_alloc, &[boxed.into(), tail_val.into()], "cons")
+            .unwrap_or_ice(loc, "build_call failed");
+        Ok(call.try_as_basic_value().unwrap_basic())
+    }
+
+    fn codegen_print_intrinsic(
+        &mut self,
+        value: &Located<MonoExpr>,
+        newline: bool,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let val = self.codegen_expr(value)?;
+        self.print_value(val, &value.node.ty, loc)?;
+
+        if newline {
+            self.call_runtime_discard("print_newline", &[], loc)?;
+        }
+        self.call_runtime_discard("print_flush", &[], loc)?;
+
+        Ok(self.llvm_type_of(&MonoTy::Unit).const_zero())
+    }
+
+    fn print_value(&mut self, value: BasicValueEnum<'ctx>, ty: &MonoTy, loc: Loc) -> Result<()> {
+        match ty {
+            MonoTy::Bool => self.call_runtime_discard("print_bool", &[value.into()], loc),
+            MonoTy::Float => self.call_runtime_discard("print_f64", &[value.into()], loc),
+            MonoTy::Int => self.call_runtime_discard("print_i64", &[value.into()], loc),
+            MonoTy::Str => self.call_runtime_discard("print_str", &[value.into()], loc),
+            MonoTy::Unit => self.call_runtime_discard("print_unit", &[], loc),
+            MonoTy::Arrow { .. } => self.print_str_literal("<function>", loc),
+            MonoTy::Action { .. } => self.print_str_literal("<action>", loc),
+            MonoTy::List { elements } => {
+                let printer = self.get_or_create_list_printer(ty, elements, loc)?;
+                self.builder
+                    .build_call(printer, &[value.into()], "print_list")
+                    .unwrap_or_ice(loc, "build_call failed");
+                Ok(())
+            }
+        }
+    }
+
+    /// Calls a runtime function for its side effect, discarding its result.
+    fn call_runtime_discard(
+        &mut self,
+        name: &str,
+        args: &[BasicMetadataValueEnum<'ctx>],
+        loc: Loc,
+    ) -> Result<()> {
+        let func = self.get_runtime_function(name, loc);
+        self.builder
+            .build_call(func, args, "call")
+            .unwrap_or_ice(loc, "build_call failed");
+        Ok(())
+    }
+
+    fn print_str_literal(&mut self, s: &str, loc: Loc) -> Result<()> {
+        let value = self.codegen_literal(&Lit::Str(s.to_owned()), loc)?;
+        self.call_runtime_discard("print_str", &[value.into()], loc)
+    }
+
+    fn get_or_create_list_printer(
+        &mut self,
+        list_ty: &MonoTy,
+        element_ty: &MonoTy,
+        loc: Loc,
+    ) -> Result<FunctionValue<'ctx>> {
+        if let Some(&printer) = self.list_printers.get(list_ty) {
+            return Ok(printer);
+        }
+
+        let ptr_ty = self.ctx.ptr_type(AddressSpace::default());
+        let bool_ty = self.ctx.bool_type();
+        let unit_ty = self.ctx.struct_type(&[], false);
+        let printer = self.module.add_function(
+            &format!("$print<{list_ty}>"),
+            unit_ty.fn_type(&[ptr_ty.into()], false),
+            None,
+        );
+        self.list_printers.insert(list_ty.clone(), printer);
+
+        let saved_vars = std::mem::take(&mut self.vars);
+        let saved_fn = self.current_fn;
+        let saved_block = self.builder.get_insert_block();
+
+        self.current_fn = printer;
+        let entry = self.ctx.append_basic_block(printer, "entry");
+        self.builder.position_at_end(entry);
+
+        let list = printer
+            .get_nth_param(0)
+            .unwrap_or_ice(loc, "list printer is missing its parameter");
+        let current = self.build_entry_alloca("current", ptr_ty.into(), loc);
+        self.builder
+            .build_store(current, list)
+            .unwrap_or_ice(loc, "build_store failed");
+
+        let first = self.build_entry_alloca("first", bool_ty.into(), loc);
+        self.builder
+            .build_store(first, bool_ty.const_int(1, false))
+            .unwrap_or_ice(loc, "build_store failed");
+
+        self.print_str_literal("[", loc)?;
+
+        let cond_bb = self.ctx.append_basic_block(printer, "list_cond");
+        let body_bb = self.ctx.append_basic_block(printer, "list_body");
+        let separator_bb = self.ctx.append_basic_block(printer, "list_separator");
+        let element_bb = self.ctx.append_basic_block(printer, "list_element");
+        let done_bb = self.ctx.append_basic_block(printer, "list_done");
+
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+
+        self.builder.position_at_end(cond_bb);
+        let head = self
+            .builder
+            .build_load(ptr_ty, current, "current")
+            .unwrap_or_ice(loc, "build_load failed");
+        let is_empty = self
+            .builder
+            .build_is_null(head.into_pointer_value(), "is_empty")
+            .unwrap_or_ice(loc, "build_is_null failed");
+        self.builder
+            .build_conditional_branch(is_empty, done_bb, body_bb)
+            .unwrap_or_ice(loc, "build_conditional_branch failed");
+
+        self.builder.position_at_end(body_bb);
+        let is_first = self
+            .builder
+            .build_load(bool_ty, first, "is_first")
+            .unwrap_or_ice(loc, "build_load failed");
+        self.builder
+            .build_conditional_branch(is_first.into_int_value(), element_bb, separator_bb)
+            .unwrap_or_ice(loc, "build_conditional_branch failed");
+
+        self.builder.position_at_end(separator_bb);
+        self.print_str_literal(", ", loc)?;
+        self.builder
+            .build_unconditional_branch(element_bb)
+            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+
+        self.builder.position_at_end(element_bb);
+        self.builder
+            .build_store(first, bool_ty.const_int(0, false))
+            .unwrap_or_ice(loc, "build_store failed");
+
+        let head = self
+            .builder
+            .build_load(ptr_ty, current, "current")
+            .unwrap_or_ice(loc, "build_load failed")
+            .into_pointer_value();
+        let head_field = self
+            .builder
+            .build_struct_gep(self.cons_st.into_struct_type(), head, 0, "head_field")
+            .unwrap_or_ice(loc, "build_struct_gep failed");
+        let boxed = self
+            .builder
+            .build_load(ptr_ty, head_field, "head_boxed")
+            .unwrap_or_ice(loc, "build_load failed")
+            .into_pointer_value();
+        let value = self.unbox_from_ptr(boxed, element_ty, loc);
+        self.print_value(value, element_ty, loc)?;
+
+        let head = self
+            .builder
+            .build_load(ptr_ty, current, "current")
+            .unwrap_or_ice(loc, "build_load failed")
+            .into_pointer_value();
+        let tail_field = self
+            .builder
+            .build_struct_gep(self.cons_st.into_struct_type(), head, 1, "tail_field")
+            .unwrap_or_ice(loc, "build_struct_gep failed");
+        let tail = self
+            .builder
+            .build_load(ptr_ty, tail_field, "tail")
+            .unwrap_or_ice(loc, "build_load failed");
+        self.builder
+            .build_store(current, tail)
+            .unwrap_or_ice(loc, "build_store failed");
+        self.builder
+            .build_unconditional_branch(cond_bb)
+            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+
+        self.builder.position_at_end(done_bb);
+        self.print_str_literal("]", loc)?;
+        self.builder
+            .build_return(Some(&unit_ty.const_zero()))
+            .unwrap_or_ice(loc, "build_return failed");
+
+        self.vars = saved_vars;
+        self.current_fn = saved_fn;
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+
+        Ok(printer)
+    }
+
     fn codegen_is_nil(
         &mut self,
         expr: &Located<MonoExpr>,
@@ -1138,7 +1343,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         ret: &MonoTy,
         params: &[&MonoTy],
         loc: Loc,
-        // Emit the body of the closure entry
         emit_body: impl FnOnce(
             &mut Self,
             PointerValue<'ctx>,
@@ -1312,7 +1516,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 .fn_type(&[self.str_st.into(), self.str_st.into()], false),
             None,
         );
-
         self.module.add_function(
             "str_eq",
             self.ctx
@@ -1320,37 +1523,46 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 .fn_type(&[self.str_st.into(), self.str_st.into()], false),
             None,
         );
-
         self.module.add_function(
-            "println",
+            "print_str",
             unit_ty.fn_type(&[self.str_st.into()], false),
             None,
         );
-
         self.module
-            .add_function("print", unit_ty.fn_type(&[self.str_st.into()], false), None);
-
+            .add_function("print_i64", unit_ty.fn_type(&[i64_ty.into()], false), None);
+        self.module.add_function(
+            "print_f64",
+            unit_ty.fn_type(&[self.ctx.f64_type().into()], false),
+            None,
+        );
+        self.module.add_function(
+            "print_bool",
+            unit_ty.fn_type(&[self.ctx.bool_type().into()], false),
+            None,
+        );
+        self.module
+            .add_function("print_unit", unit_ty.fn_type(&[], false), None);
+        self.module
+            .add_function("print_newline", unit_ty.fn_type(&[], false), None);
+        self.module
+            .add_function("print_flush", unit_ty.fn_type(&[], false), None);
         self.module.add_function(
             "cons_alloc",
             ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false),
             None,
         );
-
         self.module
             .add_function("env_alloc", ptr_ty.fn_type(&[i64_ty.into()], false), None);
-
         self.module.add_function(
             "box_bool",
             ptr_ty.fn_type(&[self.ctx.bool_type().into()], false),
             None,
         );
-
         self.module.add_function(
             "box_f64",
             ptr_ty.fn_type(&[self.ctx.f64_type().into()], false),
             None,
         );
-
         self.module
             .add_function("box_i64", ptr_ty.fn_type(&[i64_ty.into()], false), None);
 
@@ -1359,13 +1571,11 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             ptr_ty.fn_type(&[self.str_st.into()], false),
             None,
         );
-
         self.module.add_function(
             "box_closure",
             ptr_ty.fn_type(&[self.clo_st.into()], false),
             None,
         );
-
         self.module.add_function(
             "int_pow",
             self.ctx
@@ -1515,6 +1725,13 @@ fn collect_free_vars(
             for element in elements {
                 collect_free_vars(element, bound, out, seen);
             }
+        }
+        MonoExprKind::Cons { head, tail } => {
+            collect_free_vars(head, bound, out, seen);
+            collect_free_vars(tail, bound, out, seen);
+        }
+        MonoExprKind::Print { value, .. } => {
+            collect_free_vars(value, bound, out, seen);
         }
     }
 }

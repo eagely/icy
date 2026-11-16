@@ -14,6 +14,8 @@ Icy is a purely functional programming language built in Rust which compiles to 
 ---
 
 ## Examples
+> [!NOTE]
+> Code blocks in this README use Haskell highlighting, since Icy isn't supported by the highlighter; some colors may be off.
 
 ### Hello World
 ```hs
@@ -26,12 +28,33 @@ hasDivisor n d = if d * d > n then false
                  elif n % d == 0 then true
                  else hasDivisor n (d + 1);
 isPrime n = (n > 1) & !(hasDivisor n 2);
-println (if isPrime 2147483647 then "prime" else "not prime");
+```
+
+### N-Queens [`examples/nqueens.icy`](examples/nqueens.icy).
+```hs
+safe column queens = safeAt 1 column queens;
+safeAt _ _ [] = true;
+safeAt distance column (cons q qs) =
+  if column == q then false
+  elif column == q + distance then false
+  elif column == q - distance then false
+  else safeAt (distance + 1) column qs;
+
+solve rows columns queens =
+  if rows == 0 then [reverse queens]
+  else concatMap
+    (column ->
+      if safe column queens
+      then solve (rows - 1) columns (cons column queens)
+      else [])
+    (range 1 columns);
+
+queens n = solve n n [];
 ```
 
 ---
 
-### How to use
+## How to use
 
 > [!IMPORTANT]
 > Ensure you have [Rust](https://www.rust-lang.org/), [Cargo](https://crates.io/) and [LLVM](https://llvm.org/) installed.
@@ -44,3 +67,9 @@ After that:
 ```sh
 icy --help
 ```
+
+---
+
+## License
+
+Icy is licensed under the [MIT License](LICENSE).

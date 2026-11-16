@@ -1,0 +1,66 @@
+-- A solution to the N-Queens problem
+-- This example uses a simple backtracking approach and builds a list of every solution,
+-- so it is very inefficient, but it is made to demonstrate the list capabilities of Icy.
+
+-- Helper functions
+range lo hi =
+  if lo > hi then [] else cons lo (range (lo + 1) hi);
+
+append [] ys = ys;
+append (cons x xs) ys = cons x (append xs ys);
+
+concatMap f [] = [];
+concatMap f (cons x xs) = append (f x) (concatMap f xs);
+
+map f [] = [];
+map f (cons x xs) = cons (f x) (map f xs);
+
+reverse xs = reverseOnto xs [];
+reverseOnto [] acc = acc;
+reverseOnto (cons x xs) acc = reverseOnto xs (cons x acc);
+
+
+-- Solution
+safe column queens = safeAt 1 column queens;
+safeAt _ _ [] = true;
+safeAt distance column (cons q qs) =
+  if column == q then false
+  elif column == q + distance then false
+  elif column == q - distance then false
+  else safeAt (distance + 1) column qs;
+
+solve rows columns queens =
+  if rows == 0 then [reverse queens]
+  else concatMap
+    (column ->
+      if safe column queens
+      then solve (rows - 1) columns (cons column queens)
+      else [])
+    (range 1 columns);
+
+queens n = solve n n [];
+
+
+-- Rendering
+headOr [] fallback = fallback;
+headOr (cons x _) _ = x;
+
+row columns column = rowFrom 1 columns column;
+rowFrom current columns column =
+  if current > columns then ""
+  else (if current == column then "Q" else ".") + rowFrom (current + 1) columns column;
+
+board columns solution = map (row columns) solution;
+
+lines [] = "";
+lines (cons line []) = line;
+lines (cons line rest) = line + "
+" + lines rest;
+
+N = 8;
+solution = headOr (queens N) [];
+
+println "Solution:";
+println solution;
+println "";
+println (lines (board N solution));

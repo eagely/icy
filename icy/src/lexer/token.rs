@@ -231,7 +231,6 @@ impl TokenKind {
                 | Self::RightChevron
                 | Self::GreaterEqual
                 | Self::At
-                | Self::Colon
                 | Self::Hash
         )
     }

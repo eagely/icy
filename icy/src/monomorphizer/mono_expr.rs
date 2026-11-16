@@ -12,11 +12,10 @@ pub struct MonoExpr {
     pub ty: MonoTy,
 }
 
-/// A fully monomorphized instantiation of a generic function.
+/// A fully monomorphized instance of a generic function.
 ///
-/// `ret` is part of the instance's identity because two uses can agree on the
-/// argument types yet expect different results, for example when only the
-/// return type is generic.
+/// `ret` is needed here because two uses can agree on argument types but expect different results,
+/// for example when only the return type is generic.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instance {
     pub sym: SymbolId,
@@ -68,5 +67,15 @@ pub enum MonoExprKind {
     Path {
         module: Rc<Path>,
         item: Located<String>,
+    },
+
+    // intrinsics
+    Cons {
+        head: Box<Located<MonoExpr>>,
+        tail: Box<Located<MonoExpr>>,
+    },
+    Print {
+        value: Box<Located<MonoExpr>>,
+        newline: bool,
     },
 }
