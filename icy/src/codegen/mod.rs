@@ -222,6 +222,8 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::Print { value, newline } => {
                 self.codegen_print_intrinsic(value, *newline, *loc)
             }
+            MonoExprKind::Readln => Ok(self.codegen_readln_intrinsic(*loc)),
+            MonoExprKind::Sleep { seconds } => self.codegen_sleep_intrinsic(seconds, *loc),
         }
     }
 
@@ -715,10 +717,29 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         self.print_value(val, &value.node.ty, loc)?;
 
         if newline {
-            self.call_runtime_discard("print_newline", &[], loc)?;
+            self.call_runtime_discard("print_newline", &[], loc);
         }
-        self.call_runtime_discard("print_flush", &[], loc)?;
+        self.call_runtime_discard("print_flush", &[], loc);
 
+        Ok(self.llvm_type_of(&MonoTy::Unit).const_zero())
+    }
+
+    fn codegen_readln_intrinsic(&self, loc: Loc) -> BasicValueEnum<'ctx> {
+        let readln = self.get_runtime_function("readln", loc);
+        self.builder
+            .build_call(readln, &[], "readln")
+            .unwrap_or_ice(loc, "build_call failed")
+            .try_as_basic_value()
+            .unwrap_basic()
+    }
+
+    fn codegen_sleep_intrinsic(
+        &mut self,
+        seconds: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let seconds = self.codegen_expr(seconds)?;
+        self.call_runtime_discard("sleep", &[seconds.into()], loc);
         Ok(self.llvm_type_of(&MonoTy::Unit).const_zero())
     }
 
@@ -729,35 +750,29 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoTy::Int => self.call_runtime_discard("print_i64", &[value.into()], loc),
             MonoTy::Str => self.call_runtime_discard("print_str", &[value.into()], loc),
             MonoTy::Unit => self.call_runtime_discard("print_unit", &[], loc),
-            MonoTy::Arrow { .. } => self.print_str_literal("<function>", loc),
-            MonoTy::Action { .. } => self.print_str_literal("<action>", loc),
+            MonoTy::Arrow { .. } => self.print_str_literal("<function>", loc)?,
             MonoTy::List { elements } => {
                 let printer = self.get_or_create_list_printer(ty, elements, loc)?;
                 self.builder
                     .build_call(printer, &[value.into()], "print_list")
                     .unwrap_or_ice(loc, "build_call failed");
-                Ok(())
             }
         }
+        Ok(())
     }
 
     /// Calls a runtime function for its side effect, discarding its result.
-    fn call_runtime_discard(
-        &mut self,
-        name: &str,
-        args: &[BasicMetadataValueEnum<'ctx>],
-        loc: Loc,
-    ) -> Result<()> {
+    fn call_runtime_discard(&self, name: &str, args: &[BasicMetadataValueEnum<'ctx>], loc: Loc) {
         let func = self.get_runtime_function(name, loc);
         self.builder
             .build_call(func, args, "call")
             .unwrap_or_ice(loc, "build_call failed");
-        Ok(())
     }
 
-    fn print_str_literal(&mut self, s: &str, loc: Loc) -> Result<()> {
+    fn print_str_literal(&self, s: &str, loc: Loc) -> Result<()> {
         let value = self.codegen_literal(&Lit::Str(s.to_owned()), loc)?;
-        self.call_runtime_discard("print_str", &[value.into()], loc)
+        self.call_runtime_discard("print_str", &[value.into()], loc);
+        Ok(())
     }
 
     fn get_or_create_list_printer(
@@ -1440,7 +1455,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoTy::Unit => self.ctx.struct_type(&[], false).into(),
             MonoTy::List { .. } => self.ctx.ptr_type(AddressSpace::default()).into(),
             MonoTy::Arrow { .. } => self.clo_st,
-            a @ MonoTy::Action { .. } => unimplemented!("llvm_type_of: no lowering for {a:?}"),
         }
     }
 
@@ -1546,6 +1560,10 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .add_function("print_newline", unit_ty.fn_type(&[], false), None);
         self.module
             .add_function("print_flush", unit_ty.fn_type(&[], false), None);
+        self.module
+            .add_function("readln", self.str_st.fn_type(&[], false), None);
+        self.module
+            .add_function("sleep", unit_ty.fn_type(&[i64_ty.into()], false), None);
         self.module.add_function(
             "cons_alloc",
             ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false),
@@ -1675,7 +1693,8 @@ fn collect_free_vars(
         MonoExprKind::Lit(_)
         | MonoExprKind::Instance(_)
         | MonoExprKind::Param(_)
-        | MonoExprKind::Path { .. } => {}
+        | MonoExprKind::Path { .. }
+        | MonoExprKind::Readln => {}
         MonoExprKind::Unary { expr, .. }
         | MonoExprKind::IsNil(expr)
         | MonoExprKind::Head(expr)
@@ -1732,6 +1751,9 @@ fn collect_free_vars(
         }
         MonoExprKind::Print { value, .. } => {
             collect_free_vars(value, bound, out, seen);
+        }
+        MonoExprKind::Sleep { seconds } => {
+            collect_free_vars(seconds, bound, out, seen);
         }
     }
 }

@@ -60,7 +60,9 @@ lines (cons line rest) = line + "
 N = 8;
 solution = headOr (queens N) [];
 
-println "Solution:";
-println solution;
-println "";
-println (lines (board N solution));
+impure {
+  println "Solution:";
+  println solution;
+  println "";
+  println (lines (board N solution));
+};

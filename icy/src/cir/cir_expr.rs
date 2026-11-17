@@ -64,6 +64,10 @@ pub enum CirExprKind {
         value: Box<Located<CirExpr>>,
         newline: bool,
     },
+    Readln,
+    Sleep {
+        seconds: Box<Located<CirExpr>>,
+    },
 }
 
 impl CirExpr {

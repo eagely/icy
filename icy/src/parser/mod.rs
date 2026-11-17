@@ -530,7 +530,7 @@ impl Parser {
             }
             Token::LeftParenthesis => {
                 self.advance();
-                if self.next_is(1, TokenKind::RightParenthesis) {
+                if self.current_is(TokenKind::RightParenthesis) {
                     let loc = token.loc.merge(self.current_loc()?);
                     self.advance();
                     Ok(UnresolvedExpr::Lit(Lit::Unit).at(loc))

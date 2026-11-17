@@ -54,28 +54,31 @@ pub fn check(
         builtins,
     } = resolved;
     let ctx = InferCtx::new();
-    let mut checker = Checker::new(TyEnv::root(&builtins), ctx, deps);
+    let mut checker = Checker::new(TyEnv::root(&builtins), ctx, deps, symbols);
     checker.check(ast, symbols, &private_symbols)
 }
 
-struct Checker {
+struct Checker<'a> {
     env: Rc<RefCell<TyEnv>>,
     ctx: InferCtx,
     deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
     warnings: Vec<Warning>,
+    symbols: &'a IndexVec<SymbolId, Located<String>>,
 }
 
-impl Checker {
+impl<'a> Checker<'a> {
     const fn new(
         env: Rc<RefCell<TyEnv>>,
         ctx: InferCtx,
         deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
+        symbols: &'a IndexVec<SymbolId, Located<String>>,
     ) -> Self {
         Self {
             env,
             ctx,
             deps,
             warnings: Vec::new(),
+            symbols,
         }
     }
 
@@ -449,7 +452,7 @@ impl Checker {
                     .get(sym)
                     .unwrap_or_ice_with(expr.loc, || format!("{sym:?} was never bound"));
                 let bound = self.instantiate(scheme);
-                let ty = self.verify_purity(bound, expr.loc)?;
+                let ty = self.verify_purity(bound, &self.symbols[sym].node, expr.loc)?;
                 (TypedExprKind::Ident(sym), ty)
             }
             ResolvedExpr::Unary { op, expr } => {
@@ -699,7 +702,7 @@ impl Checker {
                     )
                 })?;
                 let bound = self.instantiate(scheme);
-                let ty = self.verify_purity(bound, expr.loc)?;
+                let ty = self.verify_purity(bound, &item.node, expr.loc)?;
                 (TypedExprKind::Path { module, item }, ty)
             }
         };
@@ -765,6 +768,7 @@ impl Checker {
 
                 Self::check_exhaustiveness(&typed_clauses, &param_tys, loc)?;
                 let ty = self_ty.zonk();
+                self.forbid_unit_return(&ty, loc)?;
 
                 self.env = parent_env;
 
@@ -809,19 +813,44 @@ impl Checker {
             .collect())
     }
 
-    fn verify_purity(&self, ty: Ty, loc: Loc) -> Result<Ty> {
-        match ty {
-            Ty::Action { ret } => {
-                if self.ctx.pure {
-                    return err!(
-                        ErrorKind::DisallowedImpureCall,
-                        loc,
-                        "Cannot call an action from outside an impure block"
-                    );
-                }
-                Ok(*ret)
-            }
-            other => Ok(other),
+    /// Verifies that actions are only used inside impure environments and erases the `Action` marker.
+    fn verify_purity(&self, ty: Ty, name: &str, loc: Loc) -> Result<Ty> {
+        if !ty.contains_action() {
+            return Ok(ty);
         }
+
+        if self.ctx.pure {
+            return err!(
+                ErrorKind::DisallowedImpureCall,
+                loc,
+                format!("Cannot use the action `{name}` outside an impure block")
+            );
+        }
+
+        Ok(ty.erase_actions())
+    }
+
+    /// Pure functions are not allowed to return `Unit`.
+    ///
+    /// A `Unit` return means no output, but pure functions must always output something.
+    fn forbid_unit_return(&self, ty: &Ty, loc: Loc) -> Result<()> {
+        if !self.ctx.pure {
+            return Ok(());
+        }
+
+        let mut ret = ty.clone();
+        while let Ty::Arrow { ret: inner, .. } = ret.chase() {
+            ret = *inner;
+        }
+
+        if ret.chase() == Ty::Unit {
+            return err!(
+                ErrorKind::UnitReturn,
+                loc,
+                "Pure functions cannot return `Unit`"
+            );
+        }
+
+        Ok(())
     }
 }

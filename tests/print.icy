@@ -1,30 +1,33 @@
-print "hello";
-println " world";
-println 42;
-println true;
-println false;
-println 1.5;
-println [1, 2, 3];
-println ["a", "b"];
-println [[1], [2, 3]];
-
 identity x = x;
-println (identity 7);
-println (identity "ok");
 
-show x = print x;
-show 1;
-show "!";
-println "";
+impure {
+  print "hello";
+  println " world";
+  println 42;
+  println true;
+  println false;
+  println 1.5;
+  println [1, 2, 3];
+  println ["a", "b"];
+  println [[1], [2, 3]];
 
-p = print;
-p 9;
-p "!";
-println "";
+  println (identity 7);
+  println (identity "ok");
 
-apply f x = f x;
-apply print 7;
-apply println 8;
+  show x = print x;
+  show 1;
+  show "!";
+  println "";
 
-inc x = x + 1;
-println inc;
+  p = print;
+  p 9;
+  p "!";
+  println "";
+
+  apply f x = f x;
+  apply print 7;
+  apply println 8;
+
+  inc x = x + 1;
+  println inc;
+};

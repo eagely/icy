@@ -11,7 +11,6 @@ pub enum MonoTy {
     Str,
     Unit,
     Arrow { param: Box<Self>, ret: Box<Self> },
-    Action { ret: Box<Self> },
     List { elements: Box<Self> },
 }
 
@@ -27,7 +26,6 @@ impl Display for MonoTy {
                 Self::Arrow { .. } => write!(f, "({param}) -> {ret}"),
                 _ => write!(f, "{param} -> {ret}"),
             },
-            Self::Action { ret } => write!(f, "Action<{ret}>"),
             Self::List { elements } => write!(f, "List<{elements}>"),
         }
     }

@@ -78,4 +78,8 @@ pub enum MonoExprKind {
         value: Box<Located<MonoExpr>>,
         newline: bool,
     },
+    Readln,
+    Sleep {
+        seconds: Box<Located<MonoExpr>>,
+    },
 }

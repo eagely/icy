@@ -106,6 +106,34 @@ impl Ty {
         }
     }
 
+    /// Basically `is_impure`
+    pub fn contains_action(&self) -> bool {
+        match self.zonk() {
+            Self::Action { .. } => true,
+            Self::Arrow { param, ret } => param.contains_action() || ret.contains_action(),
+            Self::List { elements } => elements.contains_action(),
+            _ => false,
+        }
+    }
+
+    /// Replaces every `Action<T>` in this type with `T`, recursively.
+    ///
+    /// The checker guarantees that actions are only used in impure environments,
+    /// so information about whether a function is an action or not is not necessary for later stages.
+    pub fn erase_actions(&self) -> Self {
+        match self.chase() {
+            Self::Action { ret } => ret.erase_actions(),
+            Self::Arrow { param, ret } => Self::Arrow {
+                param: Box::new(param.erase_actions()),
+                ret: Box::new(ret.erase_actions()),
+            },
+            Self::List { elements } => Self::List {
+                elements: Box::new(elements.erase_actions()),
+            },
+            other => other,
+        }
+    }
+
     pub fn unify(&self, with: &Self, loc: Loc) -> Result<()> {
         match (self.zonk(), with.zonk()) {
             (Self::Var(v1), Self::Var(v2)) if v1 == v2 => Ok(()),

@@ -1,5 +1,3 @@
-check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
-
 inc x = x + 1;
 double x = x * 2;
 
@@ -14,28 +12,36 @@ firstOfFirst d _ = d;
 sum [] = 0;
 sum (cons x xs) = x + sum xs;
 
-check "cons adds to the front" (head 0 (cons 1 [2, 3]) == 1);
-check "cons keeps the tail" (head 0 (tailOf (cons 1 (cons 2 []))) == 2);
-check "nested cons patterns" (second 0 [1, 2, 3] == 2);
-check "cons builds a list recursively" (sum (cons 1 (cons 2 [])) == 3);
-check "cons works with strings" (head "" (cons "a" ["b"]) == "a");
-check "cons works with booleans" (head false (cons true [false]));
-check "cons works with floats" (head 0.0 (cons 1.5 [2.5]) == 1.5);
-check "cons works with lists" (firstOfFirst 0 (cons [1, 2] [[3]]) == 1);
-check "cons works with closures" (head double (cons inc [double]) 1 == 2);
-
 prependZero = cons 0;
-check "partially applied cons" (head 0 (prependZero [1, 2]) == 0);
 
 consFromList = head cons [cons];
-check "cons is first class at Int" (head 0 (consFromList 7 []) == 7);
-check "cons is first class at Str" (head "" (consFromList "x" []) == "x");
 
 identity x = x;
 consThroughIdentity = identity cons;
-check "cons through a generic identity at Int" (head 0 (consThroughIdentity 3 []) == 3);
-check "cons through a generic identity at Str" (head "" (consThroughIdentity "y" []) == "y");
 
 map f [] = [];
 map f (cons x xs) = cons (f x) (map f xs);
-check "cons inside a generic map" (head 0 (map inc [1, 2]) == 2);
+
+impure {
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  check "cons adds to the front" (head 0 (cons 1 [2, 3]) == 1);
+  check "cons keeps the tail" (head 0 (tailOf (cons 1 (cons 2 []))) == 2);
+  check "nested cons patterns" (second 0 [1, 2, 3] == 2);
+  check "cons builds a list recursively" (sum (cons 1 (cons 2 [])) == 3);
+  check "cons works with strings" (head "" (cons "a" ["b"]) == "a");
+  check "cons works with booleans" (head false (cons true [false]));
+  check "cons works with floats" (head 0.0 (cons 1.5 [2.5]) == 1.5);
+  check "cons works with lists" (firstOfFirst 0 (cons [1, 2] [[3]]) == 1);
+  check "cons works with closures" (head double (cons inc [double]) 1 == 2);
+
+  check "partially applied cons" (head 0 (prependZero [1, 2]) == 0);
+
+  check "cons is first class at Int" (head 0 (consFromList 7 []) == 7);
+  check "cons is first class at Str" (head "" (consFromList "x" []) == "x");
+
+  check "cons through a generic identity at Int" (head 0 (consThroughIdentity 3 []) == 3);
+  check "cons through a generic identity at Str" (head "" (consThroughIdentity "y" []) == "y");
+
+  check "cons inside a generic map" (head 0 (map inc [1, 2]) == 2);
+};

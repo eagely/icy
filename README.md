@@ -9,7 +9,7 @@
     </strong>
 </h2>
 
-Icy is a purely functional programming language built in Rust which compiles to LLVM.
+Icy is a pure functional programming language built in Rust which compiles to LLVM.
 
 ---
 
@@ -19,8 +19,15 @@ Icy is a purely functional programming language built in Rust which compiles to 
 
 ### Hello World
 ```hs
-print "Hello World"
+impure {
+  print "Hello World";
+};
 ```
+> [!NOTE]
+> Impure functions (functions with a side effect, like performing IO) are called actions in Icy.
+> Icy separates pure code from impure code using `impure` blocks.
+> Actions can only be defined and called from inside `impure` blocks.
+> `print`, `println`, `readln` and `sleep` are examples of actions.
 
 ### isPrime
 ```hs

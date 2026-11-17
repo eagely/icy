@@ -1,39 +1,26 @@
-check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
-
 apply f x = f x;
 inc x = x + 1;
 double x = x * 2;
-check "higher order functions" (apply inc 1 == 2);
 
 add x y = x + y;
 add1 = add 1;
-check "partial application" (add1 3 == 4);
 
 k x = add 1;
-check "over-application of a returned function" (k 0 3 == 4);
 
 compose f g x = f (g x);
 h = compose inc double;
-check "composition" (h 5 == 11);
 
 applyTwice f x = f (f x);
-check "lambda as an argument" (applyTwice (x -> x + 1) 0 == 2);
 
 capture x = y -> x + y;
-check "lambda captures a parameter" (capture 10 5 == 15);
 
 mulAdd = x y -> x * 10 + y;
 mulAdd2 = mulAdd 2;
-check "multi-parameter lambda" (mulAdd 2 3 == 23);
-check "partially applied multi-parameter lambda" (mulAdd2 3 == 23);
 
 mkAdder a = b -> a + b;
 add7 = mkAdder 7;
-check "function returns a closure" (add7 3 == 10);
 
 pick flag = if flag then inc else double;
-check "if picks a function (true)" (pick true 3 == 4);
-check "if picks a function (false)" (pick false 3 == 6);
 
 firstFn (cons f _) = f;
 firstFn [] = x -> x;
@@ -42,21 +29,37 @@ firstAdd [] = add;
 
 fs = [inc, double];
 f0 = firstFn fs;
-check "closure stored in a list" (f0 3 == 4);
 
 g = firstAdd [add];
 g1 = g 10;
-check "partially applying a closure from a list" (g1 5 == 15);
 
 sumWith f [] = 0;
 sumWith f (cons x xs) = f x + sumWith f xs;
-check "generic recursive higher order function with a lambda" (sumWith (x -> x * 2) [1, 2, 3] == 12);
 
 id = x -> x;
-check "polymorphic lambda at Int" (id 42 == 42);
-check "polymorphic lambda at Str" (id "abc" == "abc");
 
 offset 0 = y -> y;
 offset n = y -> y + n;
 off5 = offset 5;
-check "lambda captures a clause-bound variable" (off5 2 == 7);
+
+impure {
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  check "higher order functions" (apply inc 1 == 2);
+  check "partial application" (add1 3 == 4);
+  check "over-application of a returned function" (k 0 3 == 4);
+  check "composition" (h 5 == 11);
+  check "lambda as an argument" (applyTwice (x -> x + 1) 0 == 2);
+  check "lambda captures a parameter" (capture 10 5 == 15);
+  check "multi-parameter lambda" (mulAdd 2 3 == 23);
+  check "partially applied multi-parameter lambda" (mulAdd2 3 == 23);
+  check "function returns a closure" (add7 3 == 10);
+  check "if picks a function (true)" (pick true 3 == 4);
+  check "if picks a function (false)" (pick false 3 == 6);
+  check "closure stored in a list" (f0 3 == 4);
+  check "partially applying a closure from a list" (g1 5 == 15);
+  check "generic recursive higher order function with a lambda" (sumWith (x -> x * 2) [1, 2, 3] == 12);
+  check "polymorphic lambda at Int" (id 42 == 42);
+  check "polymorphic lambda at Str" (id "abc" == "abc");
+  check "lambda captures a clause-bound variable" (off5 2 == 7);
+};

@@ -4,11 +4,17 @@ use crate::{
     model::{Loc, Located, LocatedExt as _, Ty, TyVar},
 };
 
+/// An intrinsic is a function that cannot be defined in standard Icy source
+/// and is therefore defined using a custom CIR node and special treatment in codegen.
+///
+/// Usually this is because of memory management or some other external stuff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Intrinsic {
     Cons,
     Print,
     Println,
+    Readln,
+    Sleep,
 }
 
 pub struct IntrinsicDefinition {
@@ -17,26 +23,68 @@ pub struct IntrinsicDefinition {
 }
 
 impl Intrinsic {
-    pub const ALL: &'static [Self] = &[Self::Cons, Self::Print, Self::Println];
+    pub const ALL: &'static [Self] = &[
+        Self::Cons,
+        Self::Print,
+        Self::Println,
+        Self::Readln,
+        Self::Sleep,
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Cons => "cons",
             Self::Print => "print",
             Self::Println => "println",
+            Self::Readln => "readln",
+            Self::Sleep => "sleep",
         }
     }
 
+    /// Scheme for the checker.
     pub fn scheme(self) -> Scheme {
-        let (signature, vars) = self.signature();
-        let ty = signature
-            .params
-            .iter()
-            .rev()
-            .fold(signature.ret, |ret, param| Ty::Arrow {
-                param: Box::new(param.clone()),
-                ret: Box::new(ret),
-            });
+        let (vars, ty) = match self {
+            Self::Cons => {
+                let element = TyVar::fresh();
+                let element_ty = Ty::Var(element.clone());
+                let list = Ty::List {
+                    elements: Box::new(element_ty.clone()),
+                };
+                let ty = Ty::Arrow {
+                    param: Box::new(element_ty),
+                    ret: Box::new(Ty::Arrow {
+                        param: Box::new(list.clone()),
+                        ret: Box::new(list),
+                    }),
+                };
+                (vec![element], ty)
+            }
+            Self::Print | Self::Println => {
+                let value = TyVar::fresh();
+                let ty = Ty::Arrow {
+                    param: Box::new(Ty::Var(value.clone())),
+                    ret: Box::new(Ty::Action {
+                        ret: Box::new(Ty::Unit),
+                    }),
+                };
+                (vec![value], ty)
+            }
+            Self::Readln => (
+                vec![],
+                Ty::Action {
+                    ret: Box::new(Ty::Str),
+                },
+            ),
+            Self::Sleep => (
+                vec![],
+                Ty::Arrow {
+                    param: Box::new(Ty::Int),
+                    ret: Box::new(Ty::Action {
+                        ret: Box::new(Ty::Unit),
+                    }),
+                },
+            ),
+        };
 
         Scheme {
             vars,
@@ -45,8 +93,9 @@ impl Intrinsic {
         }
     }
 
+    /// CIR definition of the intrinsic
     pub fn definition(self, loc: Loc) -> IntrinsicDefinition {
-        let (signature, _) = self.signature();
+        let signature = self.signature();
         let body = match self {
             Self::Cons => {
                 let head = CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
@@ -68,7 +117,19 @@ impl Intrinsic {
                         value: Box::new(value),
                         newline: matches!(self, Self::Println),
                     },
-                    Ty::Unit,
+                    signature.ret.clone(),
+                )
+                .at(loc)
+            }
+            Self::Readln => CirExpr::new(CirExprKind::Readln, signature.ret.clone()).at(loc),
+            Self::Sleep => {
+                let seconds =
+                    CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                CirExpr::new(
+                    CirExprKind::Sleep {
+                        seconds: Box::new(seconds),
+                    },
+                    signature.ret.clone(),
                 )
                 .at(loc)
             }
@@ -77,28 +138,35 @@ impl Intrinsic {
         IntrinsicDefinition { signature, body }
     }
 
-    fn signature(self) -> (GenericSignature, Vec<TyVar>) {
+    /// Plain signature without `Action`.
+    fn signature(self) -> GenericSignature {
         match self {
             Self::Cons => {
                 let element = TyVar::fresh();
-                let element_ty = Ty::Var(element.clone());
+                let element_ty = Ty::Var(element);
                 let list = Ty::List {
                     elements: Box::new(element_ty.clone()),
                 };
-                let signature = GenericSignature {
+                GenericSignature {
                     params: vec![element_ty, list.clone()],
                     ret: list,
-                };
-                (signature, vec![element])
+                }
             }
             Self::Print | Self::Println => {
                 let value = TyVar::fresh();
-                let signature = GenericSignature {
-                    params: vec![Ty::Var(value.clone())],
+                GenericSignature {
+                    params: vec![Ty::Var(value)],
                     ret: Ty::Unit,
-                };
-                (signature, vec![value])
+                }
             }
+            Self::Readln => GenericSignature {
+                params: vec![],
+                ret: Ty::Str,
+            },
+            Self::Sleep => GenericSignature {
+                params: vec![Ty::Int],
+                ret: Ty::Unit,
+            },
         }
     }
 }

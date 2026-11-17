@@ -1,4 +1,4 @@
-use std::slice;
+use std::{io::stdin, mem::forget, slice, str::from_utf8};
 
 #[repr(C)]
 pub struct Str {
@@ -14,7 +14,7 @@ impl Str {
                 usize::try_from(self.len).expect("string length exceeds address space"),
             )
         };
-        std::str::from_utf8(bytes).unwrap()
+        from_utf8(bytes).unwrap()
     }
 }
 
@@ -28,7 +28,7 @@ pub extern "C" fn str_concat(a: Str, b: Str) -> Str {
     let mut vec = combined.into_bytes();
     let ptr = vec.as_mut_ptr();
     let len = vec.len() as u64;
-    std::mem::forget(vec);
+    forget(vec);
 
     Str { len, data: ptr }
 }
@@ -38,4 +38,21 @@ pub extern "C" fn str_eq(a: Str, b: Str) -> bool {
     let a_s = unsafe { a.as_rust_str() };
     let b_s = unsafe { b.as_rust_str() };
     a_s == b_s
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn readln() -> Str {
+    let mut line = String::new();
+    let _ = stdin().read_line(&mut line);
+
+    while line.ends_with('\n') || line.ends_with('\r') {
+        line.pop();
+    }
+
+    let mut vec = line.into_bytes();
+    let ptr = vec.as_mut_ptr();
+    let len = vec.len() as u64;
+    forget(vec);
+
+    Str { len, data: ptr }
 }

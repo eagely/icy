@@ -200,6 +200,10 @@ impl<'a> Monomorphizer<'a> {
                 value: Box::new(self.rewrite_expr(*value, subst)),
                 newline,
             },
+            CirExprKind::Readln => MonoExprKind::Readln,
+            CirExprKind::Sleep { seconds } => MonoExprKind::Sleep {
+                seconds: Box::new(self.rewrite_expr(*seconds, subst)),
+            },
         };
 
         Located {
@@ -313,9 +317,7 @@ fn to_mono_ty(ty: &Ty, subst: &HashMap<TyVar, MonoTy>) -> MonoTy {
             param: Box::new(to_mono_ty(&param, subst)),
             ret: Box::new(to_mono_ty(&ret, subst)),
         },
-        Ty::Action { ret } => MonoTy::Action {
-            ret: Box::new(to_mono_ty(&ret, subst)),
-        },
+        Ty::Action { .. } => unreachable!("actions must be erased before monomorphization"),
         Ty::List { elements } => MonoTy::List {
             elements: Box::new(to_mono_ty(&elements, subst)),
         },
@@ -344,8 +346,7 @@ fn unify_one(generic: &Ty, concrete: &MonoTy, subst: &mut HashMap<TyVar, MonoTy>
             unify_one(&gp, cp, subst);
             unify_one(&gr, cr, subst);
         }
-        (Ty::Action { ret: g }, MonoTy::Action { ret: c })
-        | (Ty::List { elements: g }, MonoTy::List { elements: c }) => unify_one(&g, c, subst),
+        (Ty::List { elements: g }, MonoTy::List { elements: c }) => unify_one(&g, c, subst),
         (Ty::Bool, MonoTy::Bool)
         | (Ty::Int, MonoTy::Int)
         | (Ty::Float, MonoTy::Float)

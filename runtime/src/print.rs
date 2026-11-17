@@ -38,6 +38,11 @@ pub extern "C" fn print_newline() {
     write("\n");
 }
 
+/// Flushes stdout.
+///
+/// # Panics
+///
+/// Panics if flushing stdout fails.
 #[unsafe(no_mangle)]
 pub extern "C" fn print_flush() {
     io::stdout().lock().flush().expect("failed to flush stdout");

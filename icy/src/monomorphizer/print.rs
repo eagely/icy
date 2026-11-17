@@ -163,6 +163,12 @@ fn write_expr(
             write!(f, "{} ", if *newline { "println" } else { "print" })?;
             write_expr(f, syms, &value.node, depth, 1)?;
         }
+        MonoExprKind::Readln => write!(f, "readln")?,
+        MonoExprKind::Sleep { seconds } => {
+            write!(f, "sleep(")?;
+            write_expr(f, syms, &seconds.node, depth, 1)?;
+            write!(f, ")")?;
+        }
     }
 
     write!(f, " : {}", expr.ty)?;
