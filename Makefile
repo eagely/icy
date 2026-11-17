@@ -21,14 +21,14 @@ ifndef LLVM_AVAILABLE
   LLVM_RUN := $(NIX) develop --command
 endif
 
-.DEFAULT_GOAL := build-release
+.DEFAULT_GOAL := build
 
-.PHONY: build-debug build-release install-debug install-release
+.PHONY: build-debug build install-debug install
 
 build-debug:
 	$(LLVM_RUN) $(CARGO) build $(CARGO_FLAGS)
 
-build-release:
+build:
 	$(LLVM_RUN) $(CARGO) build --release $(CARGO_FLAGS)
 
 install-debug: build-debug
@@ -36,7 +36,7 @@ install-debug: build-debug
 	cp target/debug/icy $(INSTALL_DIR)/icy
 	cp target/debug/libruntime.a $(INSTALL_DIR)/libruntime.a
 
-install-release: build-release
+install: build
 	@mkdir -p $(INSTALL_DIR)
 	cp target/release/icy $(INSTALL_DIR)/icy
 	cp target/release/libruntime.a $(INSTALL_DIR)/libruntime.a

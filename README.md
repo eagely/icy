@@ -67,7 +67,7 @@ queens n = solve n n [];
 > Ensure you have [Rust](https://www.rust-lang.org/), [Cargo](https://crates.io/) and [LLVM](https://llvm.org/) installed.
 
 ```sh
-git clone https://codeberg.org/eagely/icy && cd icy && make install-release
+git clone https://codeberg.org/eagely/icy && cd icy && make install
 ```
 
 After that:
