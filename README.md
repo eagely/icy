@@ -9,7 +9,7 @@
     </strong>
 </h2>
 
-Icy is a pure functional programming language built in Rust which compiles to LLVM.
+Icy is a pure functional programming language designed for scientific computing.
 
 ---
 
