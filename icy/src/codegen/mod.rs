@@ -6,8 +6,11 @@ use index_vec::IndexVec;
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     error,
-    model::{BinOp, Lit, Loc, Located, LocatedExt, Pat, UnaryOp},
-    monomorphizer::{Instance, MonoExpr, MonoExprKind, MonoFunction, MonoStmt, MonoTy},
+    model::{BinOp, Lit, Loc, Located, Pat, UnaryOp},
+    monomorphizer::{
+        Instance, LocalKey, MonoExpr, MonoExprKind, MonoFunction, MonoLocalFunction, MonoStmt,
+        MonoTy,
+    },
     resolver::SymbolId,
 };
 use inkwell::{
@@ -31,18 +34,40 @@ pub fn codegen<'ctx>(
     Ok(cg.into_module())
 }
 
+/// Key for a name in `Codegen::vars`.
+///
+/// `SymbolId` is used for ordinary bindings. A local function needs `LocalKey`,
+/// because it can compile to multiple closures, one per specialized type and
+/// per specialized instance of its enclosing scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum VarKey {
+    Value(SymbolId),
+    Local(LocalKey),
+}
+
+struct LocalClosure<'ctx> {
+    entry: FunctionValue<'ctx>,
+    env: PointerValue<'ctx>,
+    keys: Vec<VarKey>,
+    types: Vec<BasicTypeEnum<'ctx>>,
+    peers: Vec<bool>,
+    body: Located<MonoExpr>,
+}
+
 struct Codegen<'sym, 'ctx> {
     ctx: &'ctx Context,
     symbols: &'sym IndexVec<SymbolId, Located<String>>,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
-    vars: HashMap<SymbolId, (PointerValue<'ctx>, BasicTypeEnum<'ctx>)>,
+    vars: HashMap<VarKey, (PointerValue<'ctx>, BasicTypeEnum<'ctx>)>,
     list_printers: HashMap<MonoTy, FunctionValue<'ctx>>,
     current_fn: FunctionValue<'ctx>,
     str_st: BasicTypeEnum<'ctx>,
     cons_st: BasicTypeEnum<'ctx>,
     clo_st: BasicTypeEnum<'ctx>,
     entry_counter: u64,
+    /// Amount of leading LLVM parameters that are not source parameters.
+    param_offset: usize,
 }
 
 impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
@@ -84,6 +109,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             cons_st,
             clo_st,
             entry_counter: 0,
+            param_offset: 0,
         };
         cg.declare_runtime_functions();
         cg
@@ -94,14 +120,14 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             self.declare_functions(stmt)?;
         }
         for stmt in stmts {
-            self.codegen_stmt(stmt)?;
+            self.codegen_stmt(&stmt)?;
         }
         Ok(())
     }
 
     fn declare_functions(&self, stmt: &Located<MonoStmt>) -> Result<()> {
         match &stmt.node {
-            MonoStmt::Expr(_) => (),
+            MonoStmt::Expr(_) | MonoStmt::LocalFunction(_) => (),
             MonoStmt::Function(f) => {
                 let param_types: Vec<_> = f
                     .sig
@@ -126,21 +152,304 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         Ok(())
     }
 
-    fn codegen_stmt(&mut self, stmt: Located<MonoStmt>) -> Result<()> {
-        match stmt.node {
+    fn codegen_stmt(&mut self, stmt: &Located<MonoStmt>) -> Result<()> {
+        match &stmt.node {
             MonoStmt::Expr(expr) => {
-                self.codegen_expr(&expr.at(stmt.loc))?;
+                self.codegen_expr(&Located {
+                    node: expr.clone(),
+                    loc: stmt.loc,
+                })?;
             }
 
             MonoStmt::Function(MonoFunction { sym, body, sig }) => {
-                self.codegen_function_body(sym, &sig.params, &sig.ret, &body, stmt.loc)?;
+                self.codegen_function_body(*sym, &sig.params, &sig.ret, body, stmt.loc)?;
             }
 
+            // The enclosing block creates and emits this.
+            MonoStmt::LocalFunction(_) => {}
+
             MonoStmt::Block(stmts) => {
-                for s in stmts {
-                    self.codegen_stmt(s)?;
-                }
+                self.codegen_stmt_block(stmts)?;
             }
+        }
+        Ok(())
+    }
+
+    fn codegen_block(
+        &mut self,
+        stmts: &[Located<MonoStmt>],
+        result: &Located<MonoExpr>,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        self.codegen_stmt_block(stmts)?;
+        self.codegen_expr(result)
+    }
+
+    fn codegen_stmt_block(&mut self, stmts: &[Located<MonoStmt>]) -> Result<()> {
+        let defs: Vec<&MonoLocalFunction> = stmts
+            .iter()
+            .filter_map(|stmt| match &stmt.node {
+                MonoStmt::LocalFunction(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+
+        let loc = stmts.first().map_or(Loc::zero(), |s| s.loc);
+
+        if !defs.is_empty() {
+            self.codegen_local_functions(&defs, loc)?;
+        }
+
+        for stmt in stmts {
+            if !matches!(stmt.node, MonoStmt::LocalFunction(_)) {
+                self.codegen_stmt(stmt)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn codegen_local_functions(&mut self, defs: &[&MonoLocalFunction], loc: Loc) -> Result<()> {
+        let block_scopes: HashSet<u32> = defs.iter().map(|f| f.scope_instance).collect();
+        let mut closures = Vec::new();
+
+        for def in defs {
+            for (instance, inst) in def.instances.iter().enumerate() {
+                let key = LocalKey {
+                    sym: def.sym,
+                    scope_instance: def.scope_instance,
+                    specialization: u32::try_from(instance)
+                        .unwrap_or_ice(loc, "too many local instances"),
+                };
+
+                let mut free = Vec::new();
+                collect_free_vars(
+                    &inst.body.node,
+                    &HashSet::new(),
+                    &HashSet::new(),
+                    &mut free,
+                    &mut HashSet::new(),
+                );
+
+                let mut keys = Vec::with_capacity(free.len());
+                let mut values = Vec::with_capacity(free.len());
+                let mut types = Vec::with_capacity(free.len());
+                let mut peers = Vec::with_capacity(free.len());
+
+                for (var, _) in free {
+                    let (value, is_peer) = match var {
+                        VarKey::Value(sym) => {
+                            let (slot, slot_ty) =
+                                self.vars.get(&VarKey::Value(sym)).copied().unwrap_or_ice(
+                                    loc,
+                                    format!(
+                                        "`{}` should have been in scope when the block started",
+                                        self.symbol_name(sym)
+                                    ),
+                                );
+                            let value = self
+                                .builder
+                                .build_load(slot_ty, slot, self.symbol_name(sym))
+                                .unwrap_or_ice(loc, "build_load failed");
+                            (value, false)
+                        }
+                        VarKey::Local(peer) if block_scopes.contains(&peer.scope_instance) => {
+                            (self.clo_st.const_zero(), true)
+                        }
+                        VarKey::Local(outer) => {
+                            let (slot, slot_ty) =
+                                self.vars.get(&VarKey::Local(outer)).copied().unwrap_or_ice(
+                                    loc,
+                                    format!(
+                                        "`{}` should have been in scope when the block started",
+                                        self.symbol_name(outer.sym)
+                                    ),
+                                );
+                            let value = self
+                                .builder
+                                .build_load(slot_ty, slot, self.symbol_name(outer.sym))
+                                .unwrap_or_ice(loc, "build_load failed");
+                            (value, false)
+                        }
+                    };
+                    types.push(value.get_type());
+                    values.push(value);
+                    keys.push(var);
+                    peers.push(is_peer);
+                }
+
+                let env = self.build_env(&values, loc);
+                let entry = self.declare_local_entry(&key, &inst.sig);
+                let closure_entry = self.local_closure_entry(entry, &inst.sig, loc);
+                let closure = self.build_closure(
+                    closure_entry.as_global_value().as_pointer_value(),
+                    env,
+                    loc,
+                );
+                let slot = self.build_entry_alloca(
+                    &format!("local{}_{}", key.scope_instance, key.sym.index()),
+                    self.clo_st,
+                    loc,
+                );
+                self.builder
+                    .build_store(slot, closure)
+                    .unwrap_or_ice(loc, "build_store failed");
+                self.vars.insert(VarKey::Local(key), (slot, self.clo_st));
+
+                closures.push(LocalClosure {
+                    entry,
+                    env,
+                    keys,
+                    types,
+                    peers,
+                    body: inst.body.clone(),
+                });
+            }
+        }
+
+        for closure in &closures {
+            let env_ty = self.ctx.struct_type(&closure.types, false);
+            for (index, (key, is_peer)) in closure.keys.iter().zip(&closure.peers).enumerate() {
+                if !is_peer {
+                    continue;
+                }
+                let VarKey::Local(peer) = key else {
+                    unreachable!("only local closures are marked as peers");
+                };
+                let (slot, slot_ty) = self.vars[&VarKey::Local(*peer)];
+                let value = self
+                    .builder
+                    .build_load(slot_ty, slot, "peer")
+                    .unwrap_or_ice(loc, "build_load failed");
+                let index = u32::try_from(index).unwrap_or_ice(loc, "environment is too large");
+                let field = self
+                    .builder
+                    .build_struct_gep(env_ty, closure.env, index, "env_peer")
+                    .unwrap_or_ice(loc, "build_struct_gep failed");
+                self.builder
+                    .build_store(field, value)
+                    .unwrap_or_ice(loc, "build_store failed");
+            }
+        }
+
+        for closure in closures {
+            self.codegen_local_body(&closure, loc)?;
+        }
+
+        Ok(())
+    }
+
+    fn declare_local_entry(
+        &self,
+        key: &LocalKey,
+        sig: &crate::monomorphizer::ConcreteSignature,
+    ) -> FunctionValue<'ctx> {
+        let name = format!(
+            "{}#{}@local{}.{}",
+            self.symbol_name(key.sym),
+            key.sym.index(),
+            key.scope_instance,
+            key.specialization
+        );
+        if let Some(function) = self.module.get_function(&name) {
+            return function;
+        }
+
+        let mut params: Vec<BasicMetadataTypeEnum<'ctx>> =
+            vec![self.ctx.ptr_type(AddressSpace::default()).into()];
+        params.extend(
+            sig.params
+                .iter()
+                .map(|ty| BasicMetadataTypeEnum::from(self.llvm_type_of(ty))),
+        );
+        self.module.add_function(
+            &name,
+            self.llvm_type_of(&sig.ret).fn_type(&params, false),
+            None,
+        )
+    }
+
+    fn local_closure_entry(
+        &mut self,
+        entry: FunctionValue<'ctx>,
+        sig: &crate::monomorphizer::ConcreteSignature,
+        loc: Loc,
+    ) -> FunctionValue<'ctx> {
+        if sig.params.is_empty() {
+            return entry;
+        }
+
+        let fn_ty = sig
+            .params
+            .iter()
+            .rev()
+            .fold(sig.ret.clone(), |ret, param| MonoTy::Arrow {
+                param: Box::new(param.clone()),
+                ret: Box::new(ret),
+            });
+
+        let name = format!("{}$clo", entry.get_name().to_string_lossy());
+        let (params, ret) = arrow_parts(&fn_ty);
+        if let Some(function) = self.module.get_function(&name) {
+            return function;
+        }
+
+        let arity = sig.params.len();
+        self.build_closure_entry(&name, ret, &params, loc, |this, env, args| {
+            let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = vec![env.into()];
+            call_args.extend(
+                args[..arity]
+                    .iter()
+                    .map(|&v| BasicMetadataValueEnum::from(v)),
+            );
+            let result = this
+                .builder
+                .build_call(entry, &call_args, "fwd")
+                .unwrap_or_ice(loc, "build_call failed")
+                .try_as_basic_value()
+                .unwrap_basic();
+
+            if params.len() > arity {
+                let rest_ty = ret_after(&fn_ty, arity);
+                this.apply_curried(result, rest_ty, &args[arity..], loc)
+            } else {
+                result
+            }
+        })
+    }
+
+    fn codegen_local_body(&mut self, closure: &LocalClosure<'ctx>, loc: Loc) -> Result<()> {
+        let saved_vars = std::mem::take(&mut self.vars);
+        let saved_fn = self.current_fn;
+        let saved_block = self.builder.get_insert_block();
+        let saved_offset = self.param_offset;
+
+        self.current_fn = closure.entry;
+        self.param_offset = 1;
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(closure.entry, "entry"));
+
+        let env = closure
+            .entry
+            .get_nth_param(0)
+            .unwrap_or_ice(loc, "local function has no environment parameter")
+            .into_pointer_value();
+        let loaded = self.load_env(env, &closure.types, loc);
+        for ((key, value), ty) in closure.keys.iter().zip(loaded).zip(&closure.types) {
+            let slot = self.build_entry_alloca("captured", *ty, loc);
+            self.builder
+                .build_store(slot, value)
+                .unwrap_or_ice(loc, "build_store failed");
+            self.vars.insert(*key, (slot, *ty));
+        }
+
+        let ret_val = self.codegen_expr(&closure.body)?;
+        self.build_return_if_unterminated(Some(&ret_val), loc);
+
+        self.vars = saved_vars;
+        self.current_fn = saved_fn;
+        self.param_offset = saved_offset;
+        if let Some(bb) = saved_block {
+            self.builder.position_at_end(bb);
         }
         Ok(())
     }
@@ -188,6 +497,11 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         match kind {
             MonoExprKind::Lit(v) => self.codegen_literal(v, *loc),
             MonoExprKind::Ident(sym) => Ok(self.codegen_ident(*sym, ty, *loc)),
+            MonoExprKind::LocalRef(key) => Ok(self.load_var(VarKey::Local(*key), ty, *loc)),
+            MonoExprKind::LocalZeroArgCall(key) => {
+                let clo = self.load_var(VarKey::Local(*key), ty, *loc);
+                Ok(self.call_closure(clo, &[], ty, *loc))
+            }
             MonoExprKind::Instance(instance) => Ok(self.codegen_instance(instance, ty, *loc)),
             MonoExprKind::Param(i) => Ok(self.get_param(*i, *loc)),
             MonoExprKind::LetIn {
@@ -213,6 +527,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 self.codegen_branches(branches, None, ty, *loc)
             }
             MonoExprKind::List { elements } => self.codegen_list_literal(elements, *loc),
+            MonoExprKind::Block { stmts, result } => self.codegen_block(stmts, result),
             MonoExprKind::IsNil(expr) => self.codegen_is_nil(expr, *loc),
             MonoExprKind::Head(expr) => self.codegen_head(expr, ty, *loc),
             MonoExprKind::Tail(expr) => self.codegen_tail(expr, *loc),
@@ -264,16 +579,29 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     }
 
     fn codegen_ident(&mut self, sym: SymbolId, ty: &MonoTy, loc: Loc) -> BasicValueEnum<'ctx> {
-        let Some(&(slot, slot_ty)) = self.vars.get(&sym) else {
-            let f = self.runtime_function(sym, loc);
+        self.load_var(VarKey::Value(sym), ty, loc)
+    }
+
+    fn load_var(&mut self, key: VarKey, ty: &MonoTy, loc: Loc) -> BasicValueEnum<'ctx> {
+        let Some(&(slot, slot_ty)) = self.vars.get(&key) else {
+            let name = match key {
+                VarKey::Value(sym) => self.symbol_name(sym),
+                VarKey::Local(key) => self.symbol_name(key.sym),
+            };
+            let f = self.module.get_function(name).unwrap_or_ice_with(loc, || {
+                format!("`{name}` is not in scope after monomorphization")
+            });
             return self.function_as_closure(f, ty, loc);
         };
         self.builder
-            .build_load(slot_ty, slot, self.symbol_name(sym))
+            .build_load(slot_ty, slot, "var")
             .unwrap_or_ice(loc, "build_load failed")
     }
 
     fn get_param(&self, index: usize, loc: Loc) -> BasicValueEnum<'ctx> {
+        let index = index
+            .checked_add(self.param_offset)
+            .unwrap_or_ice(loc, "param index overflow");
         self.current_fn
             .get_nth_param(
                 u32::try_from(index).unwrap_or_ice(loc, "param index is larger than u32::MAX"),
@@ -301,9 +629,9 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .build_store(slot, val)
             .unwrap_or_ice(loc, "build_store failed");
 
-        self.vars.insert(let_sym, (slot, ty));
+        self.vars.insert(VarKey::Value(let_sym), (slot, ty));
         let result = self.codegen_expr(in_body);
-        self.vars.remove(&let_sym);
+        self.vars.remove(&VarKey::Value(let_sym));
         result
     }
 
@@ -986,12 +1314,19 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
 
         let mut bound = HashSet::new();
         pattern_symbols(pattern, &mut bound);
+
         let mut free = Vec::new();
-        collect_free_vars(body, &bound, &mut free, &mut HashSet::new());
+        collect_free_vars(
+            &body.node,
+            &bound,
+            &HashSet::new(),
+            &mut free,
+            &mut HashSet::new(),
+        );
 
         let captured: Vec<_> = free
             .iter()
-            .map(|(sym, ty)| self.codegen_ident(*sym, ty, loc))
+            .map(|(key, ty)| self.load_var(*key, ty, loc))
             .collect();
         let env = self.build_env(&captured, loc);
         let captured_tys: Vec<_> = captured.iter().map(BasicValueEnum::get_type).collect();
@@ -1017,13 +1352,13 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .unwrap_or_ice(loc, "lambda has no environment parameter")
             .into_pointer_value();
         let loaded = self.load_env(env_arg, &captured_tys, loc);
-        for ((sym, _), value) in free.iter().zip(loaded) {
+        for ((key, _), value) in free.iter().zip(loaded) {
             let ty = value.get_type();
-            let slot = self.build_entry_alloca(self.symbol_name(*sym), ty, loc);
+            let slot = self.build_entry_alloca("captured", ty, loc);
             self.builder
                 .build_store(slot, value)
                 .unwrap_or_ice(loc, "build_store failed");
-            self.vars.insert(*sym, (slot, ty));
+            self.vars.insert(*key, (slot, ty));
         }
 
         let arg = lifted
@@ -1058,7 +1393,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 self.builder
                     .build_store(slot, value)
                     .unwrap_or_ice(loc, "build_store failed");
-                self.vars.insert(*sym, (slot, ty));
+                self.vars.insert(VarKey::Value(*sym), (slot, ty));
                 Ok(())
             }
             _ => Err(error!(
@@ -1091,7 +1426,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::Instance(instance) if !instance.args.is_empty() => {
                 Some(self.instance_function(instance, loc))
             }
-            MonoExprKind::Ident(sym) if !self.vars.contains_key(sym) => {
+            MonoExprKind::Ident(sym) if !self.vars.contains_key(&VarKey::Value(*sym)) => {
                 Some(self.runtime_function(*sym, loc))
             }
             _ => None,
@@ -1249,7 +1584,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         self.build_closure(entry.as_global_value().as_pointer_value(), no_env, loc)
     }
 
-    /// Creates a closure entry as a wrapper for a direct function.
     fn direct_fn_entry(
         &mut self,
         f: FunctionValue<'ctx>,
@@ -1677,17 +2011,24 @@ fn arrow_parts(ty: &MonoTy) -> (Vec<&MonoTy>, &MonoTy) {
     (params, cur)
 }
 
-/// Collects all free variables that are referenced by `expr`
 fn collect_free_vars(
-    expr: &Located<MonoExpr>,
-    bound: &HashSet<SymbolId>,
-    out: &mut Vec<(SymbolId, MonoTy)>,
-    seen: &mut HashSet<SymbolId>,
+    expr: &MonoExpr,
+    bound: &HashSet<VarKey>,
+    inner: &HashSet<u32>,
+    out: &mut Vec<(VarKey, MonoTy)>,
+    seen: &mut HashSet<VarKey>,
 ) {
-    match &expr.node.kind {
+    match &expr.kind {
         MonoExprKind::Ident(sym) => {
-            if !bound.contains(sym) && seen.insert(*sym) {
-                out.push((*sym, expr.node.ty.clone()));
+            let key = VarKey::Value(*sym);
+            if !bound.contains(&key) && seen.insert(key) {
+                out.push((key, expr.ty.clone()));
+            }
+        }
+        MonoExprKind::LocalRef(key) | MonoExprKind::LocalZeroArgCall(key) => {
+            let var = VarKey::Local(*key);
+            if !inner.contains(&key.scope_instance) && !bound.contains(&var) && seen.insert(var) {
+                out.push((var, expr.ty.clone()));
             }
         }
         MonoExprKind::Lit(_)
@@ -1698,15 +2039,17 @@ fn collect_free_vars(
         MonoExprKind::Unary { expr, .. }
         | MonoExprKind::IsNil(expr)
         | MonoExprKind::Head(expr)
-        | MonoExprKind::Tail(expr) => collect_free_vars(expr, bound, out, seen),
+        | MonoExprKind::Tail(expr) => {
+            collect_free_vars(&expr.node, bound, inner, out, seen);
+        }
         MonoExprKind::Binary { left, right, .. } => {
-            collect_free_vars(left, bound, out, seen);
-            collect_free_vars(right, bound, out, seen);
+            collect_free_vars(&left.node, bound, inner, out, seen);
+            collect_free_vars(&right.node, bound, inner, out, seen);
         }
         MonoExprKind::Call { function, args } => {
-            collect_free_vars(function, bound, out, seen);
+            collect_free_vars(&function.node, bound, inner, out, seen);
             for arg in args {
-                collect_free_vars(arg, bound, out, seen);
+                collect_free_vars(&arg.node, bound, inner, out, seen);
             }
         }
         MonoExprKind::LetIn {
@@ -1714,55 +2057,115 @@ fn collect_free_vars(
             let_value,
             in_body,
         } => {
-            collect_free_vars(let_value, bound, out, seen);
-            let mut inner = bound.clone();
-            inner.insert(*let_sym);
-            collect_free_vars(in_body, &inner, out, seen);
+            collect_free_vars(&let_value.node, bound, inner, out, seen);
+            let mut inner_bound = bound.clone();
+            inner_bound.insert(VarKey::Value(*let_sym));
+            collect_free_vars(&in_body.node, &inner_bound, inner, out, seen);
         }
         MonoExprKind::If {
             branches,
             otherwise,
         } => {
             for (cond, body) in branches {
-                collect_free_vars(cond, bound, out, seen);
-                collect_free_vars(body, bound, out, seen);
+                collect_free_vars(&cond.node, bound, inner, out, seen);
+                collect_free_vars(&body.node, bound, inner, out, seen);
             }
-            collect_free_vars(otherwise, bound, out, seen);
+            collect_free_vars(&otherwise.node, bound, inner, out, seen);
         }
         MonoExprKind::ExhaustiveMatch { branches } => {
             for (cond, body) in branches {
-                collect_free_vars(cond, bound, out, seen);
-                collect_free_vars(body, bound, out, seen);
+                collect_free_vars(&cond.node, bound, inner, out, seen);
+                collect_free_vars(&body.node, bound, inner, out, seen);
             }
         }
         MonoExprKind::Lambda { pattern, body } => {
-            let mut inner = bound.clone();
-            pattern_symbols(pattern, &mut inner);
-            collect_free_vars(body, &inner, out, seen);
+            let mut inner_bound = bound.clone();
+            pattern_symbols(pattern, &mut inner_bound);
+            collect_free_vars(&body.node, &inner_bound, inner, out, seen);
         }
         MonoExprKind::List { elements } => {
             for element in elements {
-                collect_free_vars(element, bound, out, seen);
+                collect_free_vars(&element.node, bound, inner, out, seen);
             }
         }
+        MonoExprKind::Block { stmts, result } => {
+            collect_block_free_vars(stmts, result, bound, inner, out, seen);
+        }
         MonoExprKind::Cons { head, tail } => {
-            collect_free_vars(head, bound, out, seen);
-            collect_free_vars(tail, bound, out, seen);
+            collect_free_vars(&head.node, bound, inner, out, seen);
+            collect_free_vars(&tail.node, bound, inner, out, seen);
         }
         MonoExprKind::Print { value, .. } => {
-            collect_free_vars(value, bound, out, seen);
+            collect_free_vars(&value.node, bound, inner, out, seen);
         }
         MonoExprKind::Sleep { seconds } => {
-            collect_free_vars(seconds, bound, out, seen);
+            collect_free_vars(&seconds.node, bound, inner, out, seen);
         }
     }
 }
 
-fn pattern_symbols(pattern: &Located<Pat>, out: &mut HashSet<SymbolId>) {
+fn collect_block_free_vars(
+    stmts: &[Located<MonoStmt>],
+    result: &Located<MonoExpr>,
+    bound: &HashSet<VarKey>,
+    inner: &HashSet<u32>,
+    out: &mut Vec<(VarKey, MonoTy)>,
+    seen: &mut HashSet<VarKey>,
+) {
+    let defs = local_scope_instances(stmts);
+    let mut nested_inner = inner.clone();
+    nested_inner.extend(defs.iter().copied());
+
+    for stmt in stmts {
+        collect_stmt_free_vars(stmt, bound, &nested_inner, out, seen);
+    }
+    collect_free_vars(&result.node, bound, &nested_inner, out, seen);
+}
+
+fn local_scope_instances(stmts: &[Located<MonoStmt>]) -> HashSet<u32> {
+    stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.node {
+            MonoStmt::LocalFunction(f) => Some(f.scope_instance),
+            _ => None,
+        })
+        .collect()
+}
+
+fn collect_stmt_free_vars(
+    stmt: &Located<MonoStmt>,
+    bound: &HashSet<VarKey>,
+    inner: &HashSet<u32>,
+    out: &mut Vec<(VarKey, MonoTy)>,
+    seen: &mut HashSet<VarKey>,
+) {
+    match &stmt.node {
+        MonoStmt::Expr(expr) => {
+            collect_free_vars(expr, bound, inner, out, seen);
+        }
+        MonoStmt::LocalFunction(f) => {
+            for instance in &f.instances {
+                collect_free_vars(&instance.body.node, bound, inner, out, seen);
+            }
+        }
+        // Top level functions don't capture anything.
+        MonoStmt::Function(_) => {}
+        MonoStmt::Block(stmts) => {
+            let defs = local_scope_instances(stmts);
+            let mut nested_inner = inner.clone();
+            nested_inner.extend(defs.iter().copied());
+            for stmt in stmts {
+                collect_stmt_free_vars(stmt, bound, &nested_inner, out, seen);
+            }
+        }
+    }
+}
+
+fn pattern_symbols(pattern: &Located<Pat>, out: &mut HashSet<VarKey>) {
     match &pattern.node {
         Pat::Any | Pat::EmptyList | Pat::Lit(_) => {}
         Pat::Param(sym) => {
-            out.insert(*sym);
+            out.insert(VarKey::Value(*sym));
         }
         Pat::Cons { x, xs } => {
             pattern_symbols(x, out);

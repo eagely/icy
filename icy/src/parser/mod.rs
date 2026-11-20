@@ -254,6 +254,36 @@ impl Parser {
         Ok(UnresolvedStmt::Impure(stmts).at(loc))
     }
 
+    fn parse_block(&mut self) -> Result<Located<UnresolvedExpr>> {
+        let loc = self.current_loc()?;
+        try_consume!(self, TokenKind::LeftBrace);
+
+        let mut stmts = Vec::new();
+        while !self.current_is(TokenKind::RightBrace) {
+            Self::merge_function_clause(&mut stmts, self.parse_stmt()?)?;
+        }
+        let end = self.current_loc()?;
+        self.advance();
+
+        let result = match stmts.pop() {
+            Some(Located {
+                node: UnresolvedStmt::Expr(expr),
+                loc,
+            }) => expr.at(loc),
+            Some(other) => {
+                stmts.push(other);
+                UnresolvedExpr::Lit(Lit::Unit).at(end)
+            }
+            None => UnresolvedExpr::Lit(Lit::Unit).at(end),
+        };
+
+        Ok(UnresolvedExpr::Block {
+            stmts,
+            result: Box::new(result),
+        }
+        .at(loc.merge(end)))
+    }
+
     fn parse_declaration(&mut self) -> Result<Located<UnresolvedStmt>> {
         if !self.next_is(1, TokenKind::Colon) {
             return self.parse_definition();
@@ -559,6 +589,7 @@ impl Parser {
                 self.advance();
                 Ok(UnresolvedExpr::Lit(value).at(token.loc))
             }
+            Token::LeftBrace => self.parse_block(),
             Token::If => self.parse_if(),
             other => err!(
                 ErrorKind::ExpectedExpr,

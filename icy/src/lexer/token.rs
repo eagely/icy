@@ -243,6 +243,7 @@ impl TokenKind {
                 | Self::Minus
                 | Self::LeftParenthesis
                 | Self::LeftBracket
+                | Self::LeftBrace
                 | Self::Literal
                 | Self::If
         )

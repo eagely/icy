@@ -4,14 +4,14 @@ use crate::{
     resolver::SymbolId,
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum TypedStmt {
     Expr(TypedExpr),
     Function(TypedFunction),
     Block(Vec<Located<Self>>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TypedFunction {
     pub sym: SymbolId,
     pub clauses: Vec<TypedClause>,

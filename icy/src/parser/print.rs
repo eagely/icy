@@ -141,6 +141,16 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             }
             Ok(())
         }
+        UnresolvedExpr::Block { stmts, result } => {
+            writeln!(f, "{{")?;
+            for st in stmts {
+                stmt(f, &st.node, 1)?;
+            }
+            write!(f, "  ")?;
+            expr(f, &result.node, 0)?;
+            writeln!(f)?;
+            write!(f, "}}")
+        }
         UnresolvedExpr::Path { segments, item } => {
             for s in segments {
                 write!(f, "{}.", s.node)?;

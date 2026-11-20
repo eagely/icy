@@ -1,6 +1,6 @@
 use crate::{
     model::{BinOp, Lit, Located, UnaryOp},
-    parser::UnresolvedPat,
+    parser::{UnresolvedPat, UnresolvedStmt},
 };
 
 #[derive(Clone, Debug)]
@@ -30,6 +30,10 @@ pub enum UnresolvedExpr {
     },
     List {
         elements: Vec<Located<Self>>,
+    },
+    Block {
+        stmts: Vec<Located<UnresolvedStmt>>,
+        result: Box<Located<Self>>,
     },
     Path {
         segments: Vec<Located<String>>,

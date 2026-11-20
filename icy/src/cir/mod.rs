@@ -97,6 +97,7 @@ impl<'sym> Cir<'sym> {
                 otherwise,
             } => self.lower_if(branches, *otherwise, ty, loc),
             TypedExprKind::List { elements } => self.lower_list(elements, ty, loc),
+            TypedExprKind::Block { stmts, result } => self.lower_block(stmts, *result, ty, loc),
             TypedExprKind::Lambda { pattern, body } => self.lower_lambda(pattern, *body, ty, loc),
             TypedExprKind::Path { .. } => {
                 todo!()
@@ -190,6 +191,23 @@ impl<'sym> Cir<'sym> {
         CirExpr::new(
             CirExprKind::List {
                 elements: elements.into_iter().map(|e| self.lower_expr(e)).collect(),
+            },
+            ty,
+        )
+        .at(loc)
+    }
+
+    fn lower_block(
+        &self,
+        stmts: Vec<Located<TypedStmt>>,
+        result: Located<TypedExpr>,
+        ty: Ty,
+        loc: Loc,
+    ) -> Located<CirExpr> {
+        CirExpr::new(
+            CirExprKind::Block {
+                stmts: self.lower_stmts(stmts),
+                result: Box::new(self.lower_expr(result)),
             },
             ty,
         )

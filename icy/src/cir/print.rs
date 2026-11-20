@@ -73,6 +73,16 @@ fn write_expr(
             }
             write!(f, "]")?;
         }
+        CirExprKind::Block { stmts, result } => {
+            writeln!(f, "{{")?;
+            for stmt in stmts {
+                write_stmt(f, syms, &stmt.node, depth + 1)?;
+            }
+            write!(f, "{}  ", "  ".repeat(depth))?;
+            write_expr(f, syms, &result.node, depth + 1, 0)?;
+            writeln!(f)?;
+            write!(f, "{}}}", "  ".repeat(depth))?;
+        }
         CirExprKind::Unary { op, expr: inner } => {
             write!(f, "{op}")?;
             write_expr(f, syms, &inner.node, depth, 1)?;

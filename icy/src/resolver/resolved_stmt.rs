@@ -3,14 +3,14 @@ use crate::{
     resolver::{ResolvedClause, ResolvedExpr, Signature, SymbolId},
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ResolvedStmt {
     Function(ResolvedFunction),
     Expr(ResolvedExpr),
     Impure(Vec<Located<Self>>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ResolvedFunction {
     pub sym: SymbolId,
     pub declared: Option<Located<Signature>>,

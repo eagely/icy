@@ -197,6 +197,11 @@ impl Resolver<'_> {
                     .map(|e| self.resolve_expr(e))
                     .collect::<Result<Vec<_>>>()?,
             },
+            UnresolvedExpr::Block { stmts, result } => self.with_scope(ScopeKind::Block, |r| {
+                let stmts = r.resolve_stmts(stmts)?;
+                let result = Box::new(r.resolve_expr(*result)?);
+                Ok(ResolvedExpr::Block { stmts, result })
+            })?,
             UnresolvedExpr::Path { segments, item } => self.resolve_path(&segments, item, loc)?,
         }
         .at(loc))

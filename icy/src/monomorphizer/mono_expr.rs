@@ -2,7 +2,7 @@ use std::{path::Path, rc::Rc};
 
 use crate::{
     model::{BinOp, Lit, Located, Pat, UnaryOp},
-    monomorphizer::MonoTy,
+    monomorphizer::{MonoStmt, MonoTy},
     resolver::SymbolId,
 };
 
@@ -12,15 +12,27 @@ pub struct MonoExpr {
     pub ty: MonoTy,
 }
 
-/// A fully monomorphized instance of a generic function.
+/// A specialized instance of a generic function.
 ///
-/// `ret` is needed here because two uses can agree on argument types but expect different results,
-/// for example when only the return type is generic.
+/// `ret` is needed here because two uses can agree on argument types but expect different result types,
+/// for example when returning an empty list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instance {
     pub sym: SymbolId,
     pub args: Vec<MonoTy>,
     pub ret: MonoTy,
+}
+
+/// Identifies a compiled local function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalKey {
+    pub sym: SymbolId,
+    /// The instance of the enclosing scope.
+    ///
+    /// There is a unique instance for each specialized type of the enclosing scope.
+    pub scope_instance: u32,
+    /// The specialized type of the local function itself.
+    pub specialization: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +52,8 @@ pub enum MonoExprKind {
     },
     Ident(SymbolId),
     Instance(Instance),
+    LocalRef(LocalKey),
+    LocalZeroArgCall(LocalKey),
     Lit(Lit),
     Param(usize),
     LetIn {
@@ -60,6 +74,10 @@ pub enum MonoExprKind {
     },
     List {
         elements: Vec<Located<MonoExpr>>,
+    },
+    Block {
+        stmts: Vec<Located<MonoStmt>>,
+        result: Box<Located<MonoExpr>>,
     },
     IsNil(Box<Located<MonoExpr>>),
     Head(Box<Located<MonoExpr>>),

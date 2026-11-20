@@ -1,4 +1,5 @@
 use crate::{
+    cir::CirStmt,
     model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
     resolver::SymbolId,
 };
@@ -46,6 +47,10 @@ pub enum CirExprKind {
     },
     List {
         elements: Vec<Located<CirExpr>>,
+    },
+    Block {
+        stmts: Vec<Located<CirStmt>>,
+        result: Box<Located<CirExpr>>,
     },
     IsNil(Box<Located<CirExpr>>),
     Head(Box<Located<CirExpr>>),

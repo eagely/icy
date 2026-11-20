@@ -1,4 +1,5 @@
 use crate::{
+    checker::TypedStmt,
     model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
     resolver::SymbolId,
 };
@@ -37,6 +38,10 @@ pub enum TypedExprKind {
     },
     List {
         elements: Vec<Located<TypedExpr>>,
+    },
+    Block {
+        stmts: Vec<Located<TypedStmt>>,
+        result: Box<Located<TypedExpr>>,
     },
     Path {
         module: PathBuf,

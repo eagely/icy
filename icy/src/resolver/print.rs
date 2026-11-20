@@ -149,6 +149,16 @@ fn expr(f: &mut Formatter<'_>, s: &Symbols, e: &ResolvedExpr, prec: u8) -> fmt::
             }
             Ok(())
         }
+        ResolvedExpr::Block { stmts, result } => {
+            writeln!(f, "{{")?;
+            for st in stmts {
+                stmt(f, s, &st.node, 1)?;
+            }
+            write!(f, "  ")?;
+            expr(f, s, &result.node, 0)?;
+            writeln!(f)?;
+            write!(f, "}}")
+        }
         ResolvedExpr::Path { module, item } => write!(f, "{}.{}", module.display(), item.node),
     }
 }

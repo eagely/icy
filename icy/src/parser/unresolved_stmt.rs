@@ -5,7 +5,7 @@ use crate::{
 };
 use std::path::PathBuf;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum UnresolvedStmt {
     FunctionDeclaration {
         name: Located<String>,

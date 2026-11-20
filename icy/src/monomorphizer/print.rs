@@ -1,6 +1,6 @@
 use crate::{
     model::Located,
-    monomorphizer::{MonoExpr, MonoExprKind, MonoFunction, MonoStmt},
+    monomorphizer::{LocalKey, MonoExpr, MonoExprKind, MonoFunction, MonoLocalFunction, MonoStmt},
     resolver::SymbolId,
 };
 use index_vec::IndexVec;
@@ -44,7 +44,34 @@ fn write_stmt(f: &mut Formatter<'_>, syms: &Symbols, stmt: &MonoStmt, depth: usi
             write_expr(f, syms, &body.node, depth, 0)?;
             writeln!(f)
         }
+        MonoStmt::LocalFunction(MonoLocalFunction {
+            scope_instance,
+            sym,
+            instances,
+        }) => {
+            for (instance, inst) in instances.iter().enumerate() {
+                write!(f, "{pad}")?;
+                write_sym(f, syms, *sym)?;
+                write!(f, " @ local{scope_instance}.{instance} :")?;
+                for param in &inst.sig.params {
+                    write!(f, " {param} ->")?;
+                }
+                writeln!(f, " {}", inst.sig.ret)?;
+
+                write!(f, "{pad}")?;
+                write_sym(f, syms, *sym)?;
+                write!(f, " = ")?;
+                write_expr(f, syms, &inst.body.node, depth, 0)?;
+                writeln!(f)?;
+            }
+            Ok(())
+        }
     }
+}
+
+fn write_local_key(f: &mut Formatter<'_>, syms: &Symbols, key: LocalKey) -> fmt::Result {
+    write_sym(f, syms, key.sym)?;
+    write!(f, "@local{}.{}", key.scope_instance, key.specialization)
 }
 
 fn write_expr(
@@ -72,6 +99,13 @@ fn write_expr(
                 write!(f, "{last}]")?;
             }
         }
+        MonoExprKind::LocalRef(key) => {
+            write_local_key(f, syms, *key)?;
+        }
+        MonoExprKind::LocalZeroArgCall(key) => {
+            write_local_key(f, syms, *key)?;
+            write!(f, "!")?;
+        }
         MonoExprKind::Param(index) => write!(f, "param{index}")?,
         MonoExprKind::List { elements } => {
             write!(f, "[")?;
@@ -82,6 +116,16 @@ fn write_expr(
                 write_expr(f, syms, &element.node, depth, 0)?;
             }
             write!(f, "]")?;
+        }
+        MonoExprKind::Block { stmts, result } => {
+            writeln!(f, "{{")?;
+            for stmt in stmts {
+                write_stmt(f, syms, &stmt.node, depth + 1)?;
+            }
+            write!(f, "{}  ", "  ".repeat(depth))?;
+            write_expr(f, syms, &result.node, depth + 1, 0)?;
+            writeln!(f)?;
+            write!(f, "{}}}", "  ".repeat(depth))?;
         }
         MonoExprKind::Unary { op, expr: inner } => {
             write!(f, "{op}")?;

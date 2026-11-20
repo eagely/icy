@@ -3,7 +3,7 @@ use crate::{
     resolver::ResolvedExpr,
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ResolvedClause {
     pub patterns: Vec<Located<Pat>>,
     pub body: Located<ResolvedExpr>,

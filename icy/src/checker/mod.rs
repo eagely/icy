@@ -686,6 +686,15 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            ResolvedExpr::Block { stmts, result } => {
+                let parent_env = self.env.clone();
+                self.env = TyEnv::child_of(parent_env.clone());
+                let stmts = self.infer_block(stmts)?;
+                let result = Box::new(self.infer_expr(*result)?);
+                self.env = parent_env;
+                let ty = result.node.ty.zonk();
+                (TypedExprKind::Block { stmts, result }, ty)
+            }
             ResolvedExpr::Path { module, item } => {
                 let exports = self
                     .deps

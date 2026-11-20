@@ -1,0 +1,102 @@
+impure {
+  inc x = x + 1;
+
+  withStatements x = {
+    println x;
+    inc x;
+  };
+
+  noStatements = { 5; };
+
+  localFunction x = {
+    double y = y * 2;
+    double x;
+  };
+
+  nested x = {
+    inc x;
+    { x + 1; };
+  };
+
+  inOperand = { 2; } * 3;
+
+  captureParam x = {
+    g y = x + y;
+    g 1;
+  };
+
+  capturePattern [] = 0;
+  capturePattern (cons x _) = {
+    g y = x + y;
+    g 1;
+  };
+
+  captureLambda = x y -> {
+    g z = x + z;
+    g y;
+  };
+
+  captureNested x = {
+    mid = {
+      g y = x + y;
+      g 1;
+    };
+    mid;
+  };
+
+  localFact n = {
+    go m = if m == 0 then 1 else m * go (m - 1);
+    go n;
+  };
+
+  localParity n = {
+    even m = if m == 0 then true else odd (m - 1);
+    odd m = if m == 0 then false else even (m - 1);
+    even;
+  };
+
+  makeAdder x = {
+    add y = x + y;
+    add;
+  };
+
+  applyLocal x = {
+    id y = y;
+    id x;
+  };
+
+  shadowBlocks x = {
+    y = x + 1;
+    inner = {
+      y = x + 10;
+      y;
+    };
+    y + inner;
+  };
+
+  forwardLocal x = {
+    result = later x;
+    later y = y + x;
+    result;
+  };
+
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  check "block with statements and a result" (withStatements 1 == 2);
+  check "block without statements" (noStatements == 5);
+  check "block with a local function" (localFunction 4 == 8);
+  check "nested block as the result" (nested 1 == 2);
+  check "block in operand position" (inOperand == 6);
+  check "local function captures a parameter" (captureParam 10 == 11);
+  check "local function captures a pattern variable" (capturePattern [41] == 42);
+  check "local function captures a lambda parameter" (captureLambda 10 5 == 15);
+  check "local function captures through a nested block" (captureNested 10 == 11);
+  check "local function is self recursive" (localFact 5 == 120);
+  check "local functions are mutually recursive" ((localParity 0) 10 == true);
+  check "mutually recursive local function escapes" ((localParity 0) 7 == false);
+  check "local function escapes as a closure" ((makeAdder 10) 5 == 15);
+  check "local generic function at Int" (applyLocal 42 == 42);
+  check "local generic function at Str" (applyLocal "abc" == "abc");
+  check "nested blocks may shadow names" (shadowBlocks 1 == 13);
+  check "local function is visible before its definition" (forwardLocal 10 == 20);
+};

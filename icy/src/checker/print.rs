@@ -119,6 +119,16 @@ fn write_expr(
             write!(f, " $ ")?;
             write_expr(f, syms, &body.node, 0)?;
         }
+        TypedExprKind::Block { stmts, result } => {
+            writeln!(f, "{{")?;
+            for stmt in stmts {
+                write_stmt(f, syms, &stmt.node, 1)?;
+            }
+            write!(f, "  ")?;
+            write_expr(f, syms, &result.node, 0)?;
+            writeln!(f)?;
+            write!(f, "}}")?;
+        }
         TypedExprKind::Path { module, item } => {
             write!(f, "{}.{}", module.display(), item.node)?;
         }
