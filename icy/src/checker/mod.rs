@@ -28,7 +28,7 @@ use crate::{
     },
 };
 use exhaustiveness::Ctor;
-use index_vec::IndexVec;
+use oxc_index::IndexVec;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},

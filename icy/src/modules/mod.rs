@@ -9,8 +9,8 @@ use crate::{
     parser::{self, UnresolvedStmt},
     resolver::{self, SymbolId},
 };
-use index_vec::IndexVec;
 use inkwell::context::Context;
+use oxc_index::IndexVec;
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,

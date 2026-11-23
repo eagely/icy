@@ -26,7 +26,7 @@ use crate::{
         scope::{Scope, ScopeKind},
     },
 };
-use index_vec::IndexVec;
+use oxc_index::IndexVec;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug)]

@@ -12,7 +12,7 @@ use crate::{
     model::{BinOp, Lit, Loc, Located, LocatedExt as _, Pat, Ty, UnaryOp},
     resolver::SymbolId,
 };
-use index_vec::IndexVec;
+use oxc_index::IndexVec;
 
 pub fn lower(
     stmts: Vec<Located<TypedStmt>>,

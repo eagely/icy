@@ -2,7 +2,7 @@ use crate::{
     model::{Located, Pat},
     resolver::{ResolvedExpr, ResolvedFunction, ResolvedStmt, SymbolId},
 };
-use index_vec::IndexVec;
+use oxc_index::IndexVec;
 use std::fmt::{self, Display, Formatter};
 
 type Symbols = IndexVec<SymbolId, Located<String>>;

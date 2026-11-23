@@ -1,7 +1,7 @@
 mod emit;
 
 pub use emit::compile_to_executable;
-use index_vec::IndexVec;
+use oxc_index::IndexVec;
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
