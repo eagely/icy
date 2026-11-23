@@ -1,5 +1,5 @@
 {
-  description = "Dev shell with LLVM 22 for llvm-sys";
+  description = "Dev shell with LLVM 23 for llvm-sys";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -13,7 +13,7 @@
   }:
     flake-utils.lib.eachDefaultSystem (system: let
       pkgs = import nixpkgs {inherit system;};
-      llvm = pkgs.llvmPackages_22;
+      llvm = pkgs.llvmPackages_23;
     in {
       devShells.default = pkgs.mkShell {
         buildInputs = [
@@ -25,11 +25,11 @@
           pkgs.zlib
         ];
 
-        LLVM_SYS_221_PREFIX = "${llvm.llvm.dev}";
+        LLVM_SYS_231_PREFIX = "${llvm.llvm.dev}";
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
           pkgs.libffi
           pkgs.libxml2
-          pkgs.llvmPackages_22.llvm.lib
+          llvm.llvm.lib
           pkgs.stdenv.cc.cc.lib
           pkgs.zlib
         ];
