@@ -1,4 +1,4 @@
-use crate::resolver::{ScopeId, SymbolId};
+use crate::resolver::{SymbolId, ids::ScopeId};
 use std::collections::HashMap;
 
 #[derive(Debug)]

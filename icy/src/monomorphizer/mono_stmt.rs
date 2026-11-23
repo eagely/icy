@@ -1,6 +1,6 @@
 use crate::{
     model::Located,
-    monomorphizer::{MonoExpr, concrete_signature::ConcreteSignature},
+    monomorphizer::{ConcreteSignature, MonoExpr},
     resolver::SymbolId,
 };
 

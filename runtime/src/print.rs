@@ -1,4 +1,4 @@
-use crate::str::Str;
+use crate::alloc::Str;
 use std::io::{self, Write as _};
 
 fn write(s: &str) {

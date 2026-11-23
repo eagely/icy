@@ -274,11 +274,7 @@ impl<'a> Monomorphizer<'a> {
             specialization: u32::try_from(instance).unwrap_or_ice(loc, "too many local instances"),
         };
 
-        if arity == 0 {
-            MonoExprKind::LocalZeroArgCall(key)
-        } else {
-            MonoExprKind::LocalRef(key)
-        }
+        MonoExprKind::LocalRef(key)
     }
 
     fn rewrite_expr(

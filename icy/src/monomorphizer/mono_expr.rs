@@ -13,9 +13,6 @@ pub struct MonoExpr {
 }
 
 /// A specialized instance of a generic function.
-///
-/// `ret` is needed here because two uses can agree on argument types but expect different result types,
-/// for example when returning an empty list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instance {
     pub sym: SymbolId,
@@ -53,7 +50,6 @@ pub enum MonoExprKind {
     Ident(SymbolId),
     Instance(Instance),
     LocalRef(LocalKey),
-    LocalZeroArgCall(LocalKey),
     Lit(Lit),
     Param(usize),
     LetIn {

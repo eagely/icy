@@ -3,14 +3,12 @@ use std::fmt::{Display, Formatter};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WarningKind {
-    UnusedFunction,
     UnusedGeneric,
 }
 
 impl Display for WarningKind {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::UnusedFunction => "Unused function",
             Self::UnusedGeneric => "Unused generic",
         };
         write!(f, "{message}")
@@ -39,14 +37,6 @@ impl Display for Warning {
 }
 
 impl Warning {
-    pub const fn new(kind: WarningKind, loc: Loc) -> Self {
-        Self {
-            kind,
-            loc: Some(loc),
-            help: None,
-        }
-    }
-
     pub fn with_help(kind: WarningKind, loc: Loc, help: impl Into<String>) -> Self {
         Self {
             kind,

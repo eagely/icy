@@ -102,10 +102,6 @@ fn write_expr(
         MonoExprKind::LocalRef(key) => {
             write_local_key(f, syms, *key)?;
         }
-        MonoExprKind::LocalZeroArgCall(key) => {
-            write_local_key(f, syms, *key)?;
-            write!(f, "!")?;
-        }
         MonoExprKind::Param(index) => write!(f, "param{index}")?,
         MonoExprKind::List { elements } => {
             write!(f, "[")?;
