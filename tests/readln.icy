@@ -1,0 +1,7 @@
+impure {
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  first = readln;
+  second = readln;
+  check "readln runs on every use" (first != second);
+};

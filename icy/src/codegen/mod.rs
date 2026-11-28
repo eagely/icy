@@ -869,6 +869,12 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         loc: Loc,
     ) -> BasicValueEnum<'ctx> {
         if instance.args.is_empty() {
+            // temporary caching bypass for `readln` until there is a proper purity solver
+            if self.symbol_name(instance.sym) == "readln" {
+                let wrapper = self.instance_call_wrapper(instance, loc);
+                let null = self.ctx.ptr_type(AddressSpace::default()).const_null();
+                return self.make_thunk(wrapper, null, loc);
+            }
             return self.nullary_instance_thunk(instance, loc).into();
         }
         let f = self.instance_function(instance, loc);
@@ -884,15 +890,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         }
 
         let ptr_type = self.ctx.ptr_type(AddressSpace::default());
-        let wrapper = self.build_forcing_thunk(&format!("{base}$thunk$fn"), loc, |this, _| {
-            let f = this.instance_function(instance, loc);
-            this.builder
-                .build_call(f, &[], "call")
-                .unwrap_or_ice(loc, "build_call failed")
-                .try_as_basic_value()
-                .unwrap_basic()
-                .into_pointer_value()
-        });
+        let wrapper = self.instance_call_wrapper(instance, loc);
 
         let null = ptr_type.const_null();
         let init = self.ctx.const_struct(
@@ -911,6 +909,19 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         global.set_constant(false);
         global.set_linkage(Linkage::Private);
         global.as_pointer_value()
+    }
+
+    fn instance_call_wrapper(&mut self, instance: &Instance, loc: Loc) -> FunctionValue<'ctx> {
+        let base = self.mangle(instance.sym, &instance.args, &instance.ret);
+        self.build_forcing_thunk(&format!("{base}$thunk$fn"), loc, |this, _| {
+            let f = this.instance_function(instance, loc);
+            this.builder
+                .build_call(f, &[], "call")
+                .unwrap_or_ice(loc, "build_call failed")
+                .try_as_basic_value()
+                .unwrap_basic()
+                .into_pointer_value()
+        })
     }
 
     fn instance_function(&self, inst: &Instance, loc: Loc) -> FunctionValue<'ctx> {
