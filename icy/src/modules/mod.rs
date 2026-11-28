@@ -4,7 +4,7 @@ use crate::{
     codegen::{self, compile_to_executable},
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _},
     err, error, lexer,
-    model::{Loc, Located, Stage},
+    model::{Loc, Located, Stage, TypeDefs},
     monomorphizer::{self, MonoStmt},
     parser::{self, SourceStmt},
     resolver::{self, SymbolId},
@@ -23,6 +23,7 @@ pub struct Modules {
     type_exports: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
     in_progress: HashSet<PathBuf>,
     symbols: IndexVec<SymbolId, Located<String>>,
+    type_defs: TypeDefs,
     program: Vec<Located<MonoStmt>>,
     cwd: PathBuf,
     dump_mask: u8,
@@ -40,6 +41,7 @@ impl Modules {
             type_exports: HashMap::new(),
             in_progress: HashSet::new(),
             symbols: IndexVec::new(),
+            type_defs: TypeDefs::new(),
             program: Vec::new(),
             cwd: std::env::current_dir()
                 .and_then(canonicalize)
@@ -53,7 +55,13 @@ impl Modules {
         self.load(entry, Loc::zero())?;
 
         let llvm_ctx = Context::create();
-        let module = codegen::codegen(&llvm_ctx, "icy_module", &self.symbols, self.program)?;
+        let module = codegen::codegen(
+            &llvm_ctx,
+            "icy_module",
+            &self.symbols,
+            &self.type_defs,
+            self.program,
+        )?;
 
         module.verify().unwrap_or_ice(
             Loc::zero(),
@@ -170,6 +178,7 @@ impl Modules {
             }
         }
         let type_exports = Rc::new(check_result.exports);
+        self.type_defs.extend(check_result.type_defs);
         let typed_ast = check_result.stmts?;
         if self.dumping(Stage::Checker) {
             Stage::Checker.section(out, self.display_path(path));

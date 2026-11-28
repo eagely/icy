@@ -6,7 +6,7 @@ use oxc_index::IndexVec;
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     error, ice,
-    model::{BinOp, Lit, Loc, Located, Pat, UnaryOp},
+    model::{BinOp, Lit, Loc, Located, Pat, Type, TypeDef, TypeDefs, UnaryOp},
     monomorphizer::{
         ConcreteSignature, Instance, LocalKey, MonoExpr, MonoExprKind, MonoFunction,
         MonoLocalFunction, MonoStmt, MonoType,
@@ -19,17 +19,24 @@ use inkwell::{
     context::Context,
     module::{Linkage, Module},
     types::{BasicMetadataTypeEnum, BasicType as _, BasicTypeEnum},
-    values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, PointerValue},
+    values::{
+        BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, PointerValue,
+        StructValue,
+    },
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 
 pub fn codegen<'ctx>(
     ctx: &'ctx Context,
     module_name: &str,
     symbols: &IndexVec<SymbolId, Located<String>>,
+    type_defs: &TypeDefs,
     stmts: Vec<Located<MonoStmt>>,
 ) -> Result<Module<'ctx>> {
-    let mut cg = Codegen::new(ctx, module_name, symbols);
+    let mut cg = Codegen::new(ctx, module_name, symbols, type_defs);
     cg.codegen_program(stmts)?;
     Ok(cg.into_module())
 }
@@ -52,10 +59,12 @@ struct LocalClosure<'ctx> {
 struct Codegen<'sym, 'ctx> {
     ctx: &'ctx Context,
     symbols: &'sym IndexVec<SymbolId, Located<String>>,
+    type_defs: &'sym TypeDefs,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
     vars: HashMap<VarKey, PointerValue<'ctx>>,
     list_printers: HashMap<MonoType, FunctionValue<'ctx>>,
+    eq_in_progress: RefCell<HashSet<SymbolId>>,
     current_fn: FunctionValue<'ctx>,
     str_st: BasicTypeEnum<'ctx>,
     cons_st: BasicTypeEnum<'ctx>,
@@ -70,6 +79,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         ctx: &'ctx Context,
         module_name: &str,
         symbols: &'sym IndexVec<SymbolId, Located<String>>,
+        type_defs: &'sym TypeDefs,
     ) -> Self {
         let module = ctx.create_module(module_name);
         let builder = ctx.create_builder();
@@ -98,10 +108,12 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let cg = Codegen {
             ctx,
             symbols,
+            type_defs,
             module,
             builder,
             vars: HashMap::new(),
             list_printers: HashMap::new(),
+            eq_in_progress: RefCell::new(HashSet::new()),
             current_fn: fn_main,
             str_st,
             cons_st,
@@ -538,7 +550,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::Binary { left, op, right } => {
                 let lval = self.codegen_expr(left)?;
                 let rval = self.codegen_expr(right)?;
-                Ok(self.codegen_binary_op(*op, lval, rval, &left.node.ty, *loc))
+                self.codegen_binary_op(*op, lval, rval, &left.node.ty, *loc)
             }
             MonoExprKind::Call { function, args } => {
                 let thunk = self.codegen_call_thunk(function, args, *loc)?;
@@ -948,8 +960,20 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         rhs: BasicValueEnum<'ctx>,
         operand_type: &MonoType,
         loc: Loc,
-    ) -> BasicValueEnum<'ctx> {
-        match operand_type {
+    ) -> Result<BasicValueEnum<'ctx>> {
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let eq = self.codegen_eq(operand_type, lhs, rhs, loc)?;
+            if matches!(op, BinOp::Ne) {
+                return Ok(self
+                    .builder
+                    .build_not(eq.into_int_value(), "ne")
+                    .unwrap_or_ice(loc, "build_not failed")
+                    .into());
+            }
+            return Ok(eq);
+        }
+
+        Ok(match operand_type {
             MonoType::Int => {
                 let l = lhs.into_int_value();
                 let r = rhs.into_int_value();
@@ -1128,10 +1152,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             }
             MonoType::Str => match op {
                 BinOp::Add => {
-                    let func = self
-                        .module
-                        .get_function("str_concat")
-                        .unwrap_or_ice(loc, "runtime function `str_concat` isn't declared");
+                    let func = self.get_runtime_function("str_concat", loc);
                     let call = self
                         .builder
                         .build_call(func, &[lhs.into(), rhs.into()], "concat")
@@ -1139,10 +1160,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                     call.try_as_basic_value().unwrap_basic()
                 }
                 BinOp::Eq => {
-                    let func = self
-                        .module
-                        .get_function("str_eq")
-                        .unwrap_or_ice(loc, "runtime function `str_eq` isn't declared");
+                    let func = self.get_runtime_function("str_eq", loc);
                     let call = self
                         .builder
                         .build_call(func, &[lhs.into(), rhs.into()], "streq")
@@ -1153,7 +1171,330 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                     todo!("string operator {:?} not implemented", op)
                 }
             },
+            MonoType::Named(_) => unimplemented!("bin op {op:?} on named type"),
             _ => unimplemented!("bin op on unimplemented type"),
+        })
+    }
+
+    fn codegen_eq(
+        &self,
+        ty: &MonoType,
+        lhs: BasicValueEnum<'ctx>,
+        rhs: BasicValueEnum<'ctx>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        Ok(match ty {
+            MonoType::Bool | MonoType::Int => self
+                .builder
+                .build_int_compare(
+                    inkwell::IntPredicate::EQ,
+                    lhs.into_int_value(),
+                    rhs.into_int_value(),
+                    "eq",
+                )
+                .unwrap_or_ice(loc, "build_int_compare failed")
+                .into(),
+            MonoType::Float => self
+                .builder
+                .build_float_compare(
+                    inkwell::FloatPredicate::OEQ,
+                    lhs.into_float_value(),
+                    rhs.into_float_value(),
+                    "eq",
+                )
+                .unwrap_or_ice(loc, "build_float_compare failed")
+                .into(),
+            MonoType::Str => self
+                .builder
+                .build_call(
+                    self.get_runtime_function("str_eq", loc),
+                    &[lhs.into(), rhs.into()],
+                    "streq",
+                )
+                .unwrap_or_ice(loc, "build_call failed")
+                .try_as_basic_value()
+                .unwrap_basic(),
+            MonoType::Unit => self.ctx.bool_type().const_int(1, false).into(),
+            MonoType::Arrow { .. } => {
+                self.codegen_closure_eq(lhs.into_struct_value(), rhs.into_struct_value(), loc)
+            }
+            MonoType::List { elements } => self.codegen_list_eq(
+                elements,
+                lhs.into_pointer_value(),
+                rhs.into_pointer_value(),
+                loc,
+            )?,
+            MonoType::Named(owner) => {
+                if !self.eq_in_progress.borrow_mut().insert(*owner) {
+                    return Err(error!(
+                        ErrorKind::UnsupportedExpr,
+                        loc,
+                        format!(
+                            "Cannot compare values of recursive struct `{}`",
+                            self.symbol_name(*owner)
+                        )
+                    ));
+                }
+                let result = match self.type_defs.get(owner) {
+                    Some(TypeDef::Enum { .. }) => Ok(self.codegen_enum_eq(
+                        lhs.into_pointer_value(),
+                        rhs.into_pointer_value(),
+                        loc,
+                    )),
+                    Some(TypeDef::Struct { fields }) => self.codegen_struct_eq(
+                        fields,
+                        lhs.into_pointer_value(),
+                        rhs.into_pointer_value(),
+                        loc,
+                    ),
+                    None => ice!(loc, "type `{}` has no definition", self.symbol_name(*owner)),
+                };
+                self.eq_in_progress.borrow_mut().remove(owner);
+                result?
+            }
+        })
+    }
+
+    fn codegen_enum_eq(
+        &self,
+        lhs: PointerValue<'ctx>,
+        rhs: PointerValue<'ctx>,
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let i64_type = self.ctx.i64_type();
+        let l = self
+            .builder
+            .build_load(i64_type, lhs, "lhs_tag")
+            .unwrap_or_ice(loc, "build_load failed")
+            .into_int_value();
+        let r = self
+            .builder
+            .build_load(i64_type, rhs, "rhs_tag")
+            .unwrap_or_ice(loc, "build_load failed")
+            .into_int_value();
+        self.builder
+            .build_int_compare(inkwell::IntPredicate::EQ, l, r, "enum_eq")
+            .unwrap_or_ice(loc, "build_int_compare failed")
+            .into()
+    }
+
+    fn codegen_struct_eq(
+        &self,
+        fields: &[(SymbolId, Type)],
+        lhs: PointerValue<'ctx>,
+        rhs: PointerValue<'ctx>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let bool_type = self.ctx.bool_type();
+        if fields.is_empty() {
+            return Ok(bool_type.const_int(1, false).into());
+        }
+
+        let ptr_type = self.ctx.ptr_type(AddressSpace::default());
+        let field_types = vec![ptr_type.into(); fields.len()];
+        let struct_type = self.ctx.struct_type(&field_types, false);
+        let result_slot = self.build_entry_alloca("struct_eq", bool_type.into(), loc);
+        let end_bb = self
+            .ctx
+            .append_basic_block(self.current_fn, "struct_eq_end");
+
+        for (index, (_, field_type)) in fields.iter().enumerate() {
+            let idx = u32::try_from(index).unwrap_or_ice(loc, "struct has too many fields");
+            let lslot = self
+                .builder
+                .build_struct_gep(struct_type, lhs, idx, "lhs_field")
+                .unwrap_or_ice(loc, "build_struct_gep failed");
+            let rslot = self
+                .builder
+                .build_struct_gep(struct_type, rhs, idx, "rhs_field")
+                .unwrap_or_ice(loc, "build_struct_gep failed");
+            let lthunk = self
+                .builder
+                .build_load(ptr_type, lslot, "lhs_thunk")
+                .unwrap_or_ice(loc, "build_load failed");
+            let rthunk = self
+                .builder
+                .build_load(ptr_type, rslot, "rhs_thunk")
+                .unwrap_or_ice(loc, "build_load failed");
+            let field_type = self.mono_type_of(field_type, loc);
+            let lvalue = self.force(lthunk, &field_type, loc);
+            let rvalue = self.force(rthunk, &field_type, loc);
+            let field_eq = self
+                .codegen_eq(&field_type, lvalue, rvalue, loc)?
+                .into_int_value();
+
+            self.builder
+                .build_store(result_slot, field_eq)
+                .unwrap_or_ice(loc, "build_store failed");
+            let ok_bb = self.ctx.append_basic_block(self.current_fn, "struct_eq_ok");
+            self.builder
+                .build_conditional_branch(field_eq, ok_bb, end_bb)
+                .unwrap_or_ice(loc, "build_conditional_branch failed");
+            self.builder.position_at_end(ok_bb);
+        }
+
+        self.builder
+            .build_unconditional_branch(end_bb)
+            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+        self.builder.position_at_end(end_bb);
+        Ok(self
+            .builder
+            .build_load(bool_type, result_slot, "struct_eq")
+            .unwrap_or_ice(loc, "build_load failed"))
+    }
+
+    fn codegen_closure_eq(
+        &self,
+        lhs: StructValue<'ctx>,
+        rhs: StructValue<'ctx>,
+        loc: Loc,
+    ) -> BasicValueEnum<'ctx> {
+        let i64_type = self.ctx.i64_type();
+        let mut eq = self.ctx.bool_type().const_int(1, false);
+        for index in 0..2 {
+            let l = self
+                .builder
+                .build_extract_value(lhs, index, "lhs_clo")
+                .unwrap_or_ice(loc, "build_extract_value failed")
+                .into_pointer_value();
+            let r = self
+                .builder
+                .build_extract_value(rhs, index, "rhs_clo")
+                .unwrap_or_ice(loc, "build_extract_value failed")
+                .into_pointer_value();
+            let l = self
+                .builder
+                .build_ptr_to_int(l, i64_type, "lhs_ptr")
+                .unwrap_or_ice(loc, "build_ptr_to_int failed");
+            let r = self
+                .builder
+                .build_ptr_to_int(r, i64_type, "rhs_ptr")
+                .unwrap_or_ice(loc, "build_ptr_to_int failed");
+            let part = self
+                .builder
+                .build_int_compare(inkwell::IntPredicate::EQ, l, r, "clo_eq")
+                .unwrap_or_ice(loc, "build_int_compare failed");
+            eq = self
+                .builder
+                .build_and(eq, part, "clo_eq")
+                .unwrap_or_ice(loc, "build_and failed");
+        }
+        eq.into()
+    }
+
+    fn codegen_list_eq(
+        &self,
+        elements: &MonoType,
+        lhs: PointerValue<'ctx>,
+        rhs: PointerValue<'ctx>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let bool_type = self.ctx.bool_type();
+        let ptr_type = self.ctx.ptr_type(AddressSpace::default());
+
+        let l_slot = self.build_entry_alloca("eq_lhs", ptr_type.into(), loc);
+        let r_slot = self.build_entry_alloca("eq_rhs", ptr_type.into(), loc);
+        let result_slot = self.build_entry_alloca("eq_result", bool_type.into(), loc);
+        self.builder
+            .build_store(l_slot, lhs)
+            .unwrap_or_ice(loc, "build_store failed");
+        self.builder
+            .build_store(r_slot, rhs)
+            .unwrap_or_ice(loc, "build_store failed");
+
+        let loop_bb = self.ctx.append_basic_block(self.current_fn, "list_eq_loop");
+        let body_bb = self.ctx.append_basic_block(self.current_fn, "list_eq_body");
+        let heads_bb = self
+            .ctx
+            .append_basic_block(self.current_fn, "list_eq_heads");
+        let end_bb = self.ctx.append_basic_block(self.current_fn, "list_eq_end");
+        self.builder
+            .build_unconditional_branch(loop_bb)
+            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+
+        self.builder.position_at_end(loop_bb);
+        let l = self
+            .builder
+            .build_load(ptr_type, l_slot, "lhs")
+            .unwrap_or_ice(loc, "build_load failed")
+            .into_pointer_value();
+        let r = self
+            .builder
+            .build_load(ptr_type, r_slot, "rhs")
+            .unwrap_or_ice(loc, "build_load failed")
+            .into_pointer_value();
+        let l_nil = self
+            .builder
+            .build_is_null(l, "lhs_nil")
+            .unwrap_or_ice(loc, "build_is_null failed");
+        let r_nil = self
+            .builder
+            .build_is_null(r, "rhs_nil")
+            .unwrap_or_ice(loc, "build_is_null failed");
+        let both_nil = self
+            .builder
+            .build_and(l_nil, r_nil, "both_nil")
+            .unwrap_or_ice(loc, "build_and failed");
+        let either_nil = self
+            .builder
+            .build_or(l_nil, r_nil, "either_nil")
+            .unwrap_or_ice(loc, "build_or failed");
+        self.builder
+            .build_store(result_slot, both_nil)
+            .unwrap_or_ice(loc, "build_store failed");
+        self.builder
+            .build_conditional_branch(either_nil, end_bb, body_bb)
+            .unwrap_or_ice(loc, "build_conditional_branch failed");
+
+        self.builder.position_at_end(body_bb);
+        let lhead = self.load_list_head(l, loc);
+        let rhead = self.load_list_head(r, loc);
+        let lvalue = self.force(lhead, elements, loc);
+        let rvalue = self.force(rhead, elements, loc);
+        let head_eq = self
+            .codegen_eq(elements, lvalue, rvalue, loc)?
+            .into_int_value();
+        self.builder
+            .build_conditional_branch(head_eq, heads_bb, end_bb)
+            .unwrap_or_ice(loc, "build_conditional_branch failed");
+
+        self.builder.position_at_end(heads_bb);
+        let ltail = self.force_boxed(self.load_list_tail(l, loc).into_pointer_value(), loc);
+        let rtail = self.force_boxed(self.load_list_tail(r, loc).into_pointer_value(), loc);
+        self.builder
+            .build_store(l_slot, ltail)
+            .unwrap_or_ice(loc, "build_store failed");
+        self.builder
+            .build_store(r_slot, rtail)
+            .unwrap_or_ice(loc, "build_store failed");
+        self.builder
+            .build_unconditional_branch(loop_bb)
+            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+
+        self.builder.position_at_end(end_bb);
+        Ok(self
+            .builder
+            .build_load(bool_type, result_slot, "list_eq")
+            .unwrap_or_ice(loc, "build_load failed"))
+    }
+
+    fn mono_type_of(&self, ty: &Type, loc: Loc) -> MonoType {
+        match ty {
+            Type::Bool => MonoType::Bool,
+            Type::Float => MonoType::Float,
+            Type::Int => MonoType::Int,
+            Type::Str => MonoType::Str,
+            Type::Unit => MonoType::Unit,
+            Type::Arrow { param, ret } => MonoType::Arrow {
+                param: Box::new(self.mono_type_of(param, loc)),
+                ret: Box::new(self.mono_type_of(ret, loc)),
+            },
+            Type::Action { ret } => self.mono_type_of(ret, loc),
+            Type::List { elements } => MonoType::List {
+                elements: Box::new(self.mono_type_of(elements, loc)),
+            },
+            Type::Named(sym) => MonoType::Named(*sym),
+            Type::Var(_) => ice!(loc, "type variable left in a struct field type"),
         }
     }
 
@@ -1752,9 +2093,14 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::Instance(instance) if !instance.args.is_empty() => {
                 Some(self.instance_function(instance, loc))
             }
-            MonoExprKind::Ident(sym) if !self.vars.contains_key(&VarKey::Value(*sym)) => {
-                Some(self.runtime_function(*sym, loc))
-            }
+            MonoExprKind::Ident(sym) if !self.vars.contains_key(&VarKey::Value(*sym)) => Some({
+                (&self)
+                    .module
+                    .get_function((&self).symbol_name(*sym))
+                    .unwrap_or_ice_with(loc, || {
+                        format!("could not find `{}`", (&self).symbol_name(*sym))
+                    })
+            }),
             _ => None,
         }
     }
@@ -2130,15 +2476,12 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoType::List { .. } | MonoType::Named(_) => return val,
         };
 
-        let func = self
-            .module
-            .get_function(fn_name)
-            .unwrap_or_ice_with(loc, || {
-                format!("runtime function `{fn_name}` isn't declared")
-            });
-
         self.builder
-            .build_call(func, &[val.into()], "boxed")
+            .build_call(
+                self.get_runtime_function(fn_name, loc),
+                &[val.into()],
+                "boxed",
+            )
             .unwrap_or_ice(loc, "build_call failed")
             .try_as_basic_value()
             .unwrap_basic()
@@ -2162,17 +2505,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         self.builder
             .build_load(self.llvm_type_of(ty), boxed_ptr, "unboxed")
             .unwrap_or_ice(loc, "build_load failed")
-    }
-
-    fn runtime_function(&self, sym: SymbolId, loc: Loc) -> FunctionValue<'ctx> {
-        self.module
-            .get_function(self.symbol_name(sym))
-            .unwrap_or_ice_with(loc, || {
-                format!(
-                    "`{}` is neither a local nor a runtime function",
-                    self.symbol_name(sym)
-                )
-            })
     }
 
     fn get_runtime_function(&self, name: &str, loc: Loc) -> FunctionValue<'ctx> {

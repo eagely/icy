@@ -42,6 +42,7 @@ pub struct CheckResult {
     pub stmts: Result<Vec<Located<TypedStmt>>>,
     pub exports: HashMap<String, Scheme>,
     pub warnings: Vec<Warning>,
+    pub type_defs: TypeDefs,
 }
 
 pub fn check(
@@ -106,6 +107,7 @@ impl<'a> Checker<'a> {
             })(),
             exports: self.build_exports(symbols, private),
             warnings: take(&mut self.warnings),
+            type_defs: take(&mut self.type_defs),
         }
     }
 
