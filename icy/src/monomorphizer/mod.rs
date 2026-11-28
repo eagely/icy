@@ -647,7 +647,7 @@ fn to_mono_type(ty: &Type, subst: &HashMap<TypeVar, MonoType>) -> MonoType {
         Type::Var(n) => subst
             .get(&n)
             .cloned()
-            .unwrap_or_else(|| todo!("return only generics")),
+            .unwrap_or_else(|| unimplemented!("unconstrained type variable")),
         Type::Bool => MonoType::Bool,
         Type::Int => MonoType::Int,
         Type::Float => MonoType::Float,
