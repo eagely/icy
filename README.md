@@ -16,7 +16,7 @@ Icy is a pure functional programming language designed for scientific computing.
 ## Examples
 > [!NOTE]
 > Icy code on Codeberg uses Haskell highlighting, since Icy isn't supported by the highlighter; some colors may be off.
-> Locally, you can use [`tree-sitter-icy`](https://codeberg.org/eagely/tree-sitter-icy) for highlighting.
+> Locally, you can use [tree-sitter-icy](https://codeberg.org/eagely/tree-sitter-icy) for highlighting.
 
 ### Hello World
 ```hs
