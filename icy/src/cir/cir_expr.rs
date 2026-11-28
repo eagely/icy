@@ -1,6 +1,6 @@
 use crate::{
     cir::CirStmt,
-    model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
+    model::{BinOp, Lit, Located, Pat, Type, UnaryOp},
     resolver::SymbolId,
 };
 use std::{path::Path, rc::Rc};
@@ -8,7 +8,7 @@ use std::{path::Path, rc::Rc};
 #[derive(Debug, Clone)]
 pub struct CirExpr {
     pub kind: CirExprKind,
-    pub ty: Ty,
+    pub ty: Type,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +48,16 @@ pub enum CirExprKind {
     List {
         elements: Vec<Located<CirExpr>>,
     },
+    StructLit {
+        fields: Vec<Located<CirExpr>>,
+    },
+    Ctor {
+        tag: u32,
+    },
+    Field {
+        object: Box<Located<CirExpr>>,
+        index: usize,
+    },
     Block {
         stmts: Vec<Located<CirStmt>>,
         result: Box<Located<CirExpr>>,
@@ -55,6 +65,10 @@ pub enum CirExprKind {
     IsNil(Box<Located<CirExpr>>),
     Head(Box<Located<CirExpr>>),
     Tail(Box<Located<CirExpr>>),
+    IsTag {
+        expr: Box<Located<CirExpr>>,
+        tag: u32,
+    },
     Path {
         module: Rc<Path>,
         item: Located<String>,
@@ -76,7 +90,7 @@ pub enum CirExprKind {
 }
 
 impl CirExpr {
-    pub const fn new(kind: CirExprKind, ty: Ty) -> Self {
+    pub const fn new(kind: CirExprKind, ty: Type) -> Self {
         Self { kind, ty }
     }
 }

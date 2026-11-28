@@ -11,6 +11,11 @@ pub enum Pat {
         x: Box<Located<Self>>,
         xs: Box<Located<Self>>,
     },
+    Ctor {
+        owner: SymbolId,
+        variant: SymbolId,
+        tag: u32,
+    },
     Group {
         patterns: Vec<Located<Self>>,
     },

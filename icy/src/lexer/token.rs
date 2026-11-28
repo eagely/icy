@@ -42,13 +42,16 @@ pub enum Token {
     Semicolon,
     Underscore,
     Impure,
+    Enum,
+    Struct,
     If,
     Then,
     Elif,
     Else,
     Pub,
     Use,
-    Ident(String),
+    LowerIdent(String),
+    UpperIdent(String),
     Lit(Lit),
 }
 
@@ -89,13 +92,16 @@ pub enum TokenKind {
     Semicolon,
     Underscore,
     Impure,
+    Enum,
+    Struct,
     If,
     Then,
     Elif,
     Else,
     Pub,
     Use,
-    Ident,
+    LowerIdent,
+    UpperIdent,
     Literal,
 }
 
@@ -137,13 +143,16 @@ impl Token {
             Self::Semicolon => TokenKind::Semicolon,
             Self::Underscore => TokenKind::Underscore,
             Self::Impure => TokenKind::Impure,
+            Self::Enum => TokenKind::Enum,
+            Self::Struct => TokenKind::Struct,
             Self::If => TokenKind::If,
             Self::Then => TokenKind::Then,
             Self::Elif => TokenKind::Elif,
             Self::Else => TokenKind::Else,
             Self::Pub => TokenKind::Pub,
             Self::Use => TokenKind::Use,
-            Self::Ident(_) => TokenKind::Ident,
+            Self::LowerIdent(_) => TokenKind::LowerIdent,
+            Self::UpperIdent(_) => TokenKind::UpperIdent,
             Self::Lit(_) => TokenKind::Literal,
         }
     }
@@ -187,13 +196,15 @@ impl Display for Token {
             Self::Semicolon => write!(f, ";"),
             Self::Underscore => write!(f, "_"),
             Self::Impure => write!(f, "impure"),
+            Self::Enum => write!(f, "enum"),
+            Self::Struct => write!(f, "struct"),
             Self::If => write!(f, "if"),
             Self::Then => write!(f, "then"),
             Self::Elif => write!(f, "elif"),
             Self::Else => write!(f, "else"),
             Self::Pub => write!(f, "pub"),
             Self::Use => write!(f, "use"),
-            Self::Ident(name) => write!(f, "{name}"),
+            Self::LowerIdent(name) | Self::UpperIdent(name) => write!(f, "{name}"),
             Self::Lit(value) => write!(f, "{value:?}"),
         }
     }
@@ -206,7 +217,8 @@ impl TokenKind {
             Self::LeftParenthesis
                 | Self::LeftBracket
                 | Self::Literal
-                | Self::Ident
+                | Self::LowerIdent
+                | Self::UpperIdent
                 | Self::Underscore
         )
     }
@@ -238,7 +250,8 @@ impl TokenKind {
     pub const fn can_start_expr(self) -> bool {
         matches!(
             self,
-            Self::Ident
+            Self::LowerIdent
+                | Self::UpperIdent
                 | Self::Bang
                 | Self::Minus
                 | Self::LeftParenthesis
@@ -251,10 +264,24 @@ impl TokenKind {
 }
 
 impl Located<Token> {
+    pub fn try_lower_ident(self) -> Result<Located<String>> {
+        match self.node {
+            Token::LowerIdent(name) => Ok(name.at(self.loc)),
+            _ => err!(ErrorKind::ExpectedLowerIdentifier, self.loc),
+        }
+    }
+
+    pub fn try_upper_ident(self) -> Result<Located<String>> {
+        match self.node {
+            Token::UpperIdent(name) => Ok(name.at(self.loc)),
+            _ => err!(ErrorKind::ExpectedUpperIdentifier, self.loc),
+        }
+    }
+
     pub fn try_ident(self) -> Result<Located<String>> {
         match self.node {
-            Token::Ident(name) => Ok(name.at(self.loc)),
-            _ => err!(ErrorKind::ExpectedIdentifier, self.loc,),
+            Token::LowerIdent(name) | Token::UpperIdent(name) => Ok(name.at(self.loc)),
+            _ => err!(ErrorKind::ExpectedIdentifier, self.loc),
         }
     }
 }

@@ -1,10 +1,11 @@
+use crate::resolver::SymbolId;
 use std::{
     fmt::{Display, Formatter},
     hash::Hash,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum MonoTy {
+pub enum MonoType {
     Bool,
     Float,
     Int,
@@ -12,9 +13,10 @@ pub enum MonoTy {
     Unit,
     Arrow { param: Box<Self>, ret: Box<Self> },
     List { elements: Box<Self> },
+    Named(SymbolId),
 }
 
-impl Display for MonoTy {
+impl Display for MonoType {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Int => write!(f, "Int"),
@@ -27,6 +29,7 @@ impl Display for MonoTy {
                 _ => write!(f, "{param} -> {ret}"),
             },
             Self::List { elements } => write!(f, "List<{elements}>"),
+            Self::Named(sym) => write!(f, "Named#{}", sym.index()),
         }
     }
 }

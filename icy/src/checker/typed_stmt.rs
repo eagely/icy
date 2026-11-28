@@ -1,6 +1,6 @@
 use crate::{
     checker::{TypedClause, TypedExpr},
-    model::{Located, Ty},
+    model::{Located, Type},
     resolver::SymbolId,
 };
 
@@ -15,5 +15,5 @@ pub enum TypedStmt {
 pub struct TypedFunction {
     pub sym: SymbolId,
     pub clauses: Vec<TypedClause>,
-    pub ty: Ty,
+    pub ty: Type,
 }

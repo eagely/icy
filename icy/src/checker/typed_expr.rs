@@ -1,6 +1,6 @@
 use crate::{
     checker::TypedStmt,
-    model::{BinOp, Lit, Located, Pat, Ty, UnaryOp},
+    model::{BinOp, Lit, Located, Pat, Type, UnaryOp},
     resolver::SymbolId,
 };
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub struct TypedExpr {
     pub kind: TypedExprKind,
-    pub ty: Ty,
+    pub ty: Type,
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +39,16 @@ pub enum TypedExprKind {
     List {
         elements: Vec<Located<TypedExpr>>,
     },
+    StructLit {
+        fields: Vec<Located<TypedExpr>>,
+    },
+    Ctor {
+        tag: u32,
+    },
+    Field {
+        object: Box<Located<TypedExpr>>,
+        index: usize,
+    },
     Block {
         stmts: Vec<Located<TypedStmt>>,
         result: Box<Located<TypedExpr>>,
@@ -50,7 +60,7 @@ pub enum TypedExprKind {
 }
 
 impl TypedExpr {
-    pub const fn new(kind: TypedExprKind, ty: Ty) -> Self {
+    pub const fn new(kind: TypedExprKind, ty: Type) -> Self {
         Self { kind, ty }
     }
 }

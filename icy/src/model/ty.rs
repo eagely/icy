@@ -2,6 +2,7 @@ use crate::{
     diagnostics::{ErrorKind, Result},
     err,
     model::{Lit, Loc},
+    resolver::{SymbolId, Symbols},
 };
 use std::{
     cell::RefCell,
@@ -12,30 +13,30 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
-pub struct TyVar(Rc<TyVarCell>);
+pub struct TypeVar(Rc<TypeVarCell>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct TyVarCell {
-    resolved: RefCell<Option<Ty>>,
+struct TypeVarCell {
+    resolved: RefCell<Option<Type>>,
 }
 
-impl TyVar {
+impl TypeVar {
     pub fn fresh() -> Self {
-        Self(Rc::new(TyVarCell {
+        Self(Rc::new(TypeVarCell {
             resolved: RefCell::new(None),
         }))
     }
 
-    pub fn resolved(&self) -> Option<Ty> {
+    pub fn resolved(&self) -> Option<Type> {
         self.0.resolved.borrow().clone()
     }
 
-    pub fn set_resolved(&self, ty: Ty) {
+    pub fn set_resolved(&self, ty: Type) {
         *self.0.resolved.borrow_mut() = Some(ty);
     }
 
-    pub fn bind(&self, ty: Ty) {
-        *self.0.resolved.borrow_mut() = if let Ty::Var(ref v) = ty
+    pub fn bind(&self, ty: Type) {
+        *self.0.resolved.borrow_mut() = if let Type::Var(ref v) = ty
             && v.resolved().is_some()
         {
             v.resolved()
@@ -45,21 +46,21 @@ impl TyVar {
     }
 }
 
-impl PartialEq for TyVar {
+impl PartialEq for TypeVar {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
 }
-impl Eq for TyVar {}
+impl Eq for TypeVar {}
 
-impl Hash for TyVar {
+impl Hash for TypeVar {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         (Rc::as_ptr(&self.0) as usize).hash(state);
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Ty {
+pub enum Type {
     Bool,
     Float,
     Int,
@@ -68,21 +69,21 @@ pub enum Ty {
     Arrow { param: Box<Self>, ret: Box<Self> },
     Action { ret: Box<Self> },
     List { elements: Box<Self> },
-    Var(TyVar),
+    Named(SymbolId),
+    Var(TypeVar),
 }
-
-impl Ty {
+impl Type {
     pub fn fresh() -> Self {
-        Self::Var(TyVar::fresh())
+        Self::Var(TypeVar::fresh())
     }
     pub fn chase(&self) -> Self {
         match self {
             Self::Var(v) => v.resolved().map_or_else(
                 || self.clone(),
                 |inner| {
-                    let final_ty = inner.chase();
-                    v.set_resolved(final_ty.clone());
-                    final_ty
+                    let final_type = inner.chase();
+                    v.set_resolved(final_type.clone());
+                    final_type
                 },
             ),
             other => other.clone(),
@@ -134,7 +135,7 @@ impl Ty {
         }
     }
 
-    pub fn unify(&self, with: &Self, loc: Loc) -> Result<()> {
+    pub fn unify(&self, with: &Self, loc: Loc, symbols: &Symbols) -> Result<()> {
         match (self.zonk(), with.zonk()) {
             (Self::Var(v1), Self::Var(v2)) if v1 == v2 => Ok(()),
             (Self::Var(v), ty) | (ty, Self::Var(v)) => {
@@ -151,20 +152,27 @@ impl Ty {
             | (Self::Float, Self::Float)
             | (Self::Unit, Self::Unit) => Ok(()),
             (Self::Arrow { param: p1, ret: r1 }, Self::Arrow { param: p2, ret: r2 }) => {
-                p1.unify(&p2, loc)?;
-                r1.unify(&r2, loc)
+                p1.unify(&p2, loc, symbols)?;
+                r1.unify(&r2, loc, symbols)
             }
-            (Self::Action { ret: r1 }, Self::Action { ret: r2 }) => r1.unify(&r2, loc),
-            (Self::List { elements: e1 }, Self::List { elements: e2 }) => e1.unify(&e2, loc),
+            (Self::Action { ret: r1 }, Self::Action { ret: r2 }) => r1.unify(&r2, loc, symbols),
+            (Self::List { elements: e1 }, Self::List { elements: e2 }) => {
+                e1.unify(&e2, loc, symbols)
+            }
+            (Self::Named(s1), Self::Named(s2)) if s1 == s2 => Ok(()),
             (t1, t2) => err!(
                 ErrorKind::TypeMismatch,
                 loc,
-                format!("Mismatched types, expected {t1}, found {t2}"),
+                format!(
+                    "Mismatched types, expected {}, found {}",
+                    t1.display(symbols),
+                    t2.display(symbols)
+                ),
             ),
         }
     }
 
-    pub fn free_vars(&self, out: &mut HashSet<TyVar>) {
+    pub fn free_vars(&self, out: &mut HashSet<TypeVar>) {
         match self.zonk() {
             Self::Var(v) => {
                 out.insert(v);
@@ -183,7 +191,7 @@ impl Ty {
         }
     }
 
-    pub fn occurs(&self, v: &TyVar) -> bool {
+    pub fn occurs(&self, v: &TypeVar) -> bool {
         match self {
             Self::Var(v2) => v == v2,
             Self::Arrow { param, ret } => param.occurs(v) || ret.occurs(v),
@@ -193,7 +201,7 @@ impl Ty {
         }
     }
 
-    pub fn substitute(&self, mapping: &HashMap<TyVar, Self>) -> Self {
+    pub fn substitute(&self, mapping: &HashMap<TypeVar, Self>) -> Self {
         match self {
             Self::Var(v) => mapping.get(v).cloned().unwrap_or_else(|| self.clone()),
             Self::Arrow { param, ret } => Self::Arrow {
@@ -211,7 +219,7 @@ impl Ty {
     }
 }
 
-impl From<&Lit> for Ty {
+impl From<&Lit> for Type {
     fn from(value: &Lit) -> Self {
         match value {
             Lit::Bool(_) => Self::Bool,
@@ -223,21 +231,41 @@ impl From<&Lit> for Ty {
     }
 }
 
-impl Display for Ty {
+impl Type {
+    pub fn display<'a>(&'a self, symbols: &'a Symbols) -> impl Display + 'a {
+        DisplayType { ty: self, symbols }
+    }
+}
+
+struct DisplayType<'a> {
+    ty: &'a Type,
+    symbols: &'a Symbols,
+}
+
+impl Display for DisplayType<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Int => write!(f, "Int"),
-            Self::Bool => write!(f, "Bool"),
-            Self::Str => write!(f, "Str"),
-            Self::Float => write!(f, "Float"),
-            Self::Unit => write!(f, "()"),
-            Self::Arrow { param, ret } => match param.as_ref() {
-                Self::Arrow { .. } => write!(f, "({param}) -> {ret}"),
-                _ => write!(f, "{param} -> {ret}"),
+        let symbols = self.symbols;
+        match self.ty {
+            Type::Int => write!(f, "Int"),
+            Type::Bool => write!(f, "Bool"),
+            Type::Str => write!(f, "Str"),
+            Type::Float => write!(f, "Float"),
+            Type::Unit => write!(f, "()"),
+            Type::Arrow { param, ret } => match param.as_ref() {
+                Type::Arrow { .. } => {
+                    write!(
+                        f,
+                        "({}) -> {}",
+                        param.display(symbols),
+                        ret.display(symbols)
+                    )
+                }
+                _ => write!(f, "{} -> {}", param.display(symbols), ret.display(symbols)),
             },
-            Self::Action { ret } => write!(f, "Action<{ret}>"),
-            Self::List { elements } => write!(f, "List<{elements}>"),
-            Self::Var(_) => write!(f, "'t"),
+            Type::Action { ret } => write!(f, "Action<{}>", ret.display(symbols)),
+            Type::List { elements } => write!(f, "List<{}>", elements.display(symbols)),
+            Type::Named(sym) => write!(f, "{}", symbols[*sym].node),
+            Type::Var(_) => write!(f, "'t"),
         }
     }
 }

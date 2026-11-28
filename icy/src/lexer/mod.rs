@@ -52,7 +52,7 @@ impl Lexer {
             }
 
             let (start_row, start_col) = self.pos();
-            let token = self.consume_token(c)?;
+            let token = self.get_token(c)?;
             let (end_row, end_col) = self.pos();
             tokens.push(token.at(Loc::new(start_row, start_col, end_row, end_col)));
             self.advance();
@@ -60,7 +60,7 @@ impl Lexer {
         Ok(tokens)
     }
 
-    fn consume(&mut self, c: char) -> bool {
+    fn consume_if_next(&mut self, c: char) -> bool {
         if matches!(self.next(1), Some(cc) if cc == c) {
             self.advance();
             true
@@ -94,7 +94,7 @@ impl Lexer {
         Loc::new(row, col, row, col)
     }
 
-    fn consume_token(&mut self, c: char) -> Result<Token> {
+    fn get_token(&mut self, c: char) -> Result<Token> {
         Ok(match c {
             '{' => Token::LeftBrace,
             '}' => Token::RightBrace,
@@ -104,7 +104,7 @@ impl Lexer {
             ')' => Token::RightParenthesis,
             '&' => Token::Ampersand,
             '!' => {
-                if self.consume('=') {
+                if self.consume_if_next('=') {
                     Token::BangEqual
                 } else {
                     Token::Bang
@@ -114,14 +114,14 @@ impl Lexer {
             '|' => Token::Pipe,
             '+' => Token::Plus,
             '-' => {
-                if self.consume('>') {
+                if self.consume_if_next('>') {
                     Token::RightArrow
                 } else {
                     Token::Minus
                 }
             }
             '*' => {
-                if self.consume('*') {
+                if self.consume_if_next('*') {
                     Token::StarStar
                 } else {
                     Token::Star
@@ -130,23 +130,23 @@ impl Lexer {
             '/' => Token::Slash,
             '%' => Token::Percent,
             '=' => {
-                if self.consume('=') {
+                if self.consume_if_next('=') {
                     Token::EqualEqual
                 } else {
                     Token::Equal
                 }
             }
             '<' => {
-                if self.consume('=') {
+                if self.consume_if_next('=') {
                     Token::LessEqual
-                } else if self.consume('-') {
+                } else if self.consume_if_next('-') {
                     Token::LeftArrow
                 } else {
                     Token::LeftChevron
                 }
             }
             '>' => {
-                if self.consume('=') {
+                if self.consume_if_next('=') {
                     Token::GreaterEqual
                 } else {
                     Token::RightChevron
@@ -162,7 +162,7 @@ impl Lexer {
             ';' => Token::Semicolon,
             '_' if !self
                 .next(1)
-                .is_some_and(|c| c.is_alphanumeric() || c == '_') =>
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') =>
             {
                 Token::Underscore
             }
@@ -177,8 +177,8 @@ impl Lexer {
             _ => {
                 return if c.is_ascii_digit() {
                     self.consume_number()
-                } else if c.is_alphabetic() || c == '_' {
-                    Ok(self.consume_ident_or_keyword())
+                } else if c.is_ascii_alphabetic() || c == '_' {
+                    self.consume_ident_or_keyword()
                 } else {
                     err!(
                         ErrorKind::UnknownToken,
@@ -190,11 +190,12 @@ impl Lexer {
         })
     }
 
-    fn consume_ident_or_keyword(&mut self) -> Token {
+    fn consume_ident_or_keyword(&mut self) -> Result<Token> {
         let start = self.index;
+        let (start_row, start_col) = self.pos();
 
         while let Some(c) = self.next(1) {
-            if !c.is_alphanumeric() && c != '_' {
+            if !c.is_ascii_alphanumeric() && c != '_' {
                 break;
             }
             self.advance();
@@ -202,8 +203,10 @@ impl Lexer {
 
         let raw = self.slice(start, self.index + 1);
 
-        match raw.as_str() {
+        Ok(match raw.as_str() {
             "impure" => Token::Impure,
+            "enum" => Token::Enum,
+            "struct" => Token::Struct,
             "if" => Token::If,
             "then" => Token::Then,
             "elif" => Token::Elif,
@@ -212,8 +215,18 @@ impl Lexer {
             "false" => Token::Lit(Lit::Bool(false)),
             "pub" => Token::Pub,
             "use" => Token::Use,
-            _ => Token::Ident(raw),
-        }
+            r => match r.chars().nth(0) {
+                Some(c) if c.is_uppercase() => Token::UpperIdent(raw),
+                Some(c) if c.is_lowercase() || c == '_' => Token::LowerIdent(raw),
+                _ => {
+                    let (end_row, end_col) = self.pos();
+                    return err!(
+                        ErrorKind::InvalidIdentifier,
+                        Loc::new(start_row, start_col, end_row, end_col)
+                    );
+                }
+            },
+        })
     }
 
     fn consume_number(&mut self) -> Result<Token> {

@@ -6,7 +6,7 @@ use crate::{
     err, error, lexer,
     model::{Loc, Located, Stage},
     monomorphizer::{self, MonoStmt},
-    parser::{self, UnresolvedStmt},
+    parser::{self, SourceStmt},
     resolver::{self, SymbolId},
 };
 use inkwell::context::Context;
@@ -20,7 +20,7 @@ use std::{
 };
 
 pub struct Modules {
-    ty_exports: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
+    type_exports: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
     in_progress: HashSet<PathBuf>,
     symbols: IndexVec<SymbolId, Located<String>>,
     program: Vec<Located<MonoStmt>>,
@@ -31,13 +31,13 @@ pub struct Modules {
 
 #[derive(Debug)]
 pub struct ModuleResult {
-    ty_exports: Rc<HashMap<String, Scheme>>,
+    type_exports: Rc<HashMap<String, Scheme>>,
 }
 
 impl Modules {
     pub fn new(dump_mask: u8, quiet: bool) -> Self {
         Self {
-            ty_exports: HashMap::new(),
+            type_exports: HashMap::new(),
             in_progress: HashSet::new(),
             symbols: IndexVec::new(),
             program: Vec::new(),
@@ -94,9 +94,9 @@ impl Modules {
     }
 
     fn load_canonical(&mut self, path: &Path, loc: Loc) -> Result<ModuleResult> {
-        if let Some(ty_exports) = self.ty_exports.get(path) {
+        if let Some(type_exports) = self.type_exports.get(path) {
             return Ok(ModuleResult {
-                ty_exports: ty_exports.clone(),
+                type_exports: type_exports.clone(),
             });
         }
         if !self.in_progress.insert(path.to_path_buf()) {
@@ -139,9 +139,9 @@ impl Modules {
             }
         }
 
-        let mut ty_deps = HashMap::new();
+        let mut type_deps = HashMap::new();
         for stmt in &mut ast {
-            if let UnresolvedStmt::Use {
+            if let SourceStmt::Use {
                 path,
                 name: _,
                 public: _,
@@ -149,7 +149,7 @@ impl Modules {
             {
                 let canon = self.resolve_path(base, &path.node, path.loc)?;
                 let dep = self.load_canonical(&canon, path.loc)?;
-                ty_deps.insert(canon.clone(), dep.ty_exports);
+                type_deps.insert(canon.clone(), dep.type_exports);
                 path.node = canon;
             }
         }
@@ -163,13 +163,13 @@ impl Modules {
             }
         }
 
-        let check_result = checker::check(resolved, &self.symbols, ty_deps);
+        let check_result = checker::check(resolved, &self.symbols, type_deps);
         if !self.quiet {
             for w in &check_result.warnings {
                 writeln!(out, "{w}").unwrap();
             }
         }
-        let ty_exports = Rc::new(check_result.exports);
+        let type_exports = Rc::new(check_result.exports);
         let typed_ast = check_result.stmts?;
         if self.dumping(Stage::Checker) {
             Stage::Checker.section(out, self.display_path(path));
@@ -195,9 +195,9 @@ impl Modules {
         }
 
         self.program.extend(mono_stmts);
-        self.ty_exports
-            .insert(path.to_path_buf(), ty_exports.clone());
-        Ok(ModuleResult { ty_exports })
+        self.type_exports
+            .insert(path.to_path_buf(), type_exports.clone());
+        Ok(ModuleResult { type_exports })
     }
 
     fn dumping(&self, stage: Stage) -> bool {

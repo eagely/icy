@@ -2,22 +2,22 @@ use std::{path::Path, rc::Rc};
 
 use crate::{
     model::{BinOp, Lit, Located, Pat, UnaryOp},
-    monomorphizer::{MonoStmt, MonoTy},
+    monomorphizer::{MonoStmt, MonoType},
     resolver::SymbolId,
 };
 
 #[derive(Clone, Debug)]
 pub struct MonoExpr {
     pub kind: MonoExprKind,
-    pub ty: MonoTy,
+    pub ty: MonoType,
 }
 
 /// A specialized instance of a generic function.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instance {
     pub sym: SymbolId,
-    pub args: Vec<MonoTy>,
-    pub ret: MonoTy,
+    pub args: Vec<MonoType>,
+    pub ret: MonoType,
 }
 
 /// Identifies a compiled local function.
@@ -71,6 +71,16 @@ pub enum MonoExprKind {
     List {
         elements: Vec<Located<MonoExpr>>,
     },
+    StructLit {
+        fields: Vec<Located<MonoExpr>>,
+    },
+    Ctor {
+        tag: u32,
+    },
+    Field {
+        object: Box<Located<MonoExpr>>,
+        index: usize,
+    },
     Block {
         stmts: Vec<Located<MonoStmt>>,
         result: Box<Located<MonoExpr>>,
@@ -78,6 +88,10 @@ pub enum MonoExprKind {
     IsNil(Box<Located<MonoExpr>>),
     Head(Box<Located<MonoExpr>>),
     Tail(Box<Located<MonoExpr>>),
+    IsTag {
+        expr: Box<Located<MonoExpr>>,
+        tag: u32,
+    },
     Path {
         module: Rc<Path>,
         item: Located<String>,

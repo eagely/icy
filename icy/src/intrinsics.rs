@@ -1,7 +1,7 @@
 use crate::{
     checker::{GenericSignature, Scheme},
     cir::{CirExpr, CirExprKind},
-    model::{Loc, Located, LocatedExt as _, Ty, TyVar},
+    model::{Loc, Located, LocatedExt as _, Type, TypeVar},
 };
 
 /// An intrinsic is a function that cannot be defined in standard Icy source
@@ -45,14 +45,14 @@ impl Intrinsic {
     pub fn scheme(self) -> Scheme {
         let (vars, ty) = match self {
             Self::Cons => {
-                let element = TyVar::fresh();
-                let element_ty = Ty::Var(element.clone());
-                let list = Ty::List {
-                    elements: Box::new(element_ty.clone()),
+                let element = TypeVar::fresh();
+                let element_type = Type::Var(element.clone());
+                let list = Type::List {
+                    elements: Box::new(element_type.clone()),
                 };
-                let ty = Ty::Arrow {
-                    param: Box::new(element_ty),
-                    ret: Box::new(Ty::Arrow {
+                let ty = Type::Arrow {
+                    param: Box::new(element_type),
+                    ret: Box::new(Type::Arrow {
                         param: Box::new(list.clone()),
                         ret: Box::new(list),
                     }),
@@ -60,27 +60,27 @@ impl Intrinsic {
                 (vec![element], ty)
             }
             Self::Print | Self::Println => {
-                let value = TyVar::fresh();
-                let ty = Ty::Arrow {
-                    param: Box::new(Ty::Var(value.clone())),
-                    ret: Box::new(Ty::Action {
-                        ret: Box::new(Ty::Unit),
+                let value = TypeVar::fresh();
+                let ty = Type::Arrow {
+                    param: Box::new(Type::Var(value.clone())),
+                    ret: Box::new(Type::Action {
+                        ret: Box::new(Type::Unit),
                     }),
                 };
                 (vec![value], ty)
             }
             Self::Readln => (
                 vec![],
-                Ty::Action {
-                    ret: Box::new(Ty::Str),
+                Type::Action {
+                    ret: Box::new(Type::Str),
                 },
             ),
             Self::Sleep => (
                 vec![],
-                Ty::Arrow {
-                    param: Box::new(Ty::Int),
-                    ret: Box::new(Ty::Action {
-                        ret: Box::new(Ty::Unit),
+                Type::Arrow {
+                    param: Box::new(Type::Int),
+                    ret: Box::new(Type::Action {
+                        ret: Box::new(Type::Unit),
                     }),
                 },
             ),
@@ -142,30 +142,30 @@ impl Intrinsic {
     fn signature(self) -> GenericSignature {
         match self {
             Self::Cons => {
-                let element = TyVar::fresh();
-                let element_ty = Ty::Var(element);
-                let list = Ty::List {
-                    elements: Box::new(element_ty.clone()),
+                let element = TypeVar::fresh();
+                let element_type = Type::Var(element);
+                let list = Type::List {
+                    elements: Box::new(element_type.clone()),
                 };
                 GenericSignature {
-                    params: vec![element_ty, list.clone()],
+                    params: vec![element_type, list.clone()],
                     ret: list,
                 }
             }
             Self::Print | Self::Println => {
-                let value = TyVar::fresh();
+                let value = TypeVar::fresh();
                 GenericSignature {
-                    params: vec![Ty::Var(value)],
-                    ret: Ty::Unit,
+                    params: vec![Type::Var(value)],
+                    ret: Type::Unit,
                 }
             }
             Self::Readln => GenericSignature {
                 params: vec![],
-                ret: Ty::Str,
+                ret: Type::Str,
             },
             Self::Sleep => GenericSignature {
-                params: vec![Ty::Int],
-                ret: Ty::Unit,
+                params: vec![Type::Int],
+                ret: Type::Unit,
             },
         }
     }

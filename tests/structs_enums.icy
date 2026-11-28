@@ -1,0 +1,70 @@
+struct Point { x: Int, y: Int };
+struct Line { a: Point, b: Point };
+struct Tagged { color: Color, n: Int };
+
+enum Color { Red, Green, Blue };
+
+getX : Point Int;
+getX p = p.x;
+
+getY : Point Int;
+getY p = p.y;
+
+startX : Line Int;
+startX l = l.a.x;
+
+endY : Line Int;
+endY l = l.b.y;
+
+shift : Point Int Point;
+shift p dx = Point { x: p.x + dx, y: p.y };
+
+idPoint : Point Point;
+idPoint p = p;
+
+idColor : Color Color;
+idColor c = c;
+
+name : Color Int;
+name Color.Red = 1;
+name Color.Green = 2;
+name Color.Blue = 3;
+
+colorOf : Tagged Color;
+colorOf t = t.color;
+
+firstIsRed (cons Color.Red _) = true;
+firstIsRed _ = false;
+
+isWarm (cons (Color.Red | Color.Green) _) = true;
+isWarm _ = false;
+
+loop x = loop x;
+
+point = Point { x: 1, y: 2 };
+reordered = Point { y: 4, x: 3 };
+line = Line { a: Point { x: 1, y: 2 }, b: Point { x: 3, y: 4 } };
+tagged = Tagged { color: Color.Blue, n: 9 };
+unforced = Point { x: loop 0, y: 5 };
+
+impure {
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  check "struct field access" (getX point == 1);
+  check "second struct field" (getY point == 2);
+  check "struct literal order does not matter" ((getX reordered == 3) & (getY reordered == 4));
+  check "nested struct field access" (startX line == 1);
+  check "nested second struct field" (endY line == 4);
+  check "function takes and returns a struct" (getX (idPoint point) == 1);
+  check "function constructs a struct" ((getX (shift point 5) == 6) & (getY (shift point 5) == 2));
+  check "unused struct field is not forced" (getY unforced == 5);
+
+  check "enum constructors are distinct" ((name Color.Red == 1) & (name Color.Green == 2) & (name Color.Blue == 3));
+  check "enum pattern matching" ((name (idColor Color.Red) == 1) & (name (idColor Color.Blue) == 3));
+  check "enum field inside a struct" (name (colorOf tagged) == 3);
+  check "enum pattern inside cons on empty list" (firstIsRed [] == false);
+  check "enum pattern inside cons on short list" (firstIsRed [Color.Green] == false);
+  check "enum pattern inside cons" (firstIsRed [Color.Red]);
+  check "grouped enum pattern inside cons on empty list" (isWarm [] == false);
+  check "grouped enum pattern inside cons" (isWarm [Color.Green]);
+};

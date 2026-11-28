@@ -57,12 +57,12 @@ lines (cons line []) = line;
 lines (cons line rest) = line + "
 " + lines rest;
 
-N = 8;
-solution = headOr (queens N) [];
+n = 8;
+solution = headOr (queens n) [];
 
 impure {
   println "Solution:";
   println solution;
   println "";
-  println (lines (board N solution));
+  println (lines (board n solution));
 };

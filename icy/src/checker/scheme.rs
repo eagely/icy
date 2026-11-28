@@ -1,17 +1,17 @@
 use crate::{
     checker::Constraint,
-    model::{Located, Ty, TyVar},
+    model::{Located, Type, TypeVar},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scheme {
-    pub vars: Vec<TyVar>,
+    pub vars: Vec<TypeVar>,
     pub constraints: Vec<Located<Constraint>>,
-    pub ty: Ty,
+    pub ty: Type,
 }
 
 impl Scheme {
-    pub const fn mono(ty: Ty) -> Self {
+    pub const fn mono(ty: Type) -> Self {
         Self {
             vars: Vec::new(),
             constraints: Vec::new(),

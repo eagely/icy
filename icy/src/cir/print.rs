@@ -1,12 +1,8 @@
 use crate::{
     cir::{CirExpr, CirExprKind, CirFunction, CirStmt},
-    model::Located,
-    resolver::SymbolId,
+    resolver::{SymbolId, Symbols},
 };
-use oxc_index::IndexVec;
 use std::fmt::{self, Display, Formatter};
-
-type Symbols = IndexVec<SymbolId, Located<String>>;
 
 pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
 
@@ -34,9 +30,9 @@ fn write_stmt(f: &mut Formatter<'_>, syms: &Symbols, stmt: &CirStmt, depth: usiz
             write_sym(f, syms, *sym)?;
             write!(f, " :")?;
             for param in &sig.params {
-                write!(f, " {param} ->")?;
+                write!(f, " {} ->", param.display(syms))?;
             }
-            writeln!(f, " {}", sig.ret)?;
+            writeln!(f, " {}", sig.ret.display(syms))?;
 
             write!(f, "{pad}")?;
             write_sym(f, syms, *sym)?;
@@ -72,6 +68,19 @@ fn write_expr(
                 write_expr(f, syms, &element.node, depth, 0)?;
             }
             write!(f, "]")?;
+        }
+        CirExprKind::StructLit { fields } => {
+            write!(f, "{} {{", expr.ty.display(syms))?;
+            for (i, field) in fields.iter().enumerate() {
+                write!(f, "{}", if i == 0 { " " } else { ", " })?;
+                write_expr(f, syms, &field.node, depth, 0)?;
+            }
+            write!(f, " }}")?;
+        }
+        CirExprKind::Ctor { tag } => write!(f, "ctor#{tag}")?,
+        CirExprKind::Field { object, index } => {
+            write_expr(f, syms, &object.node, depth, 1)?;
+            write!(f, ".#{index}")?;
         }
         CirExprKind::Block { stmts, result } => {
             writeln!(f, "{{")?;
@@ -146,6 +155,10 @@ fn write_expr(
             write!(f, "tail ")?;
             write_expr(f, syms, &inner.node, depth, 1)?;
         }
+        CirExprKind::IsTag { expr: inner, tag } => {
+            write!(f, "istag#{tag} ")?;
+            write_expr(f, syms, &inner.node, depth, 1)?;
+        }
         CirExprKind::Lambda { body, .. } => {
             write!(f, "\\_ $ ")?;
             write_expr(f, syms, &body.node, depth, 0)?;
@@ -171,7 +184,7 @@ fn write_expr(
         }
     }
 
-    write!(f, " : {}", expr.ty)?;
+    write!(f, " : {}", expr.ty.display(syms))?;
     if paren {
         write!(f, ")")?;
     }

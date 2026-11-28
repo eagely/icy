@@ -1,24 +1,24 @@
-use crate::parser::{UnresolvedExpr, UnresolvedPat, UnresolvedStmt};
+use crate::parser::{SourceExpr, SourcePat, SourceStmt};
 use std::fmt::{self, Display, Formatter};
 
 pub struct Pretty<'a, T>(pub &'a T);
 
-fn stmt(f: &mut Formatter<'_>, st: &UnresolvedStmt, depth: usize) -> fmt::Result {
+fn stmt(f: &mut Formatter<'_>, st: &SourceStmt, depth: usize) -> fmt::Result {
     let pad = "  ".repeat(depth);
     match st {
-        UnresolvedStmt::Expr(e) => {
+        SourceStmt::Expr(e) => {
             write!(f, "{pad}")?;
             expr(f, e, 0)?;
             writeln!(f)
         }
-        UnresolvedStmt::Impure(stmts) => {
+        SourceStmt::Impure(stmts) => {
             writeln!(f, "{pad}impure {{")?;
             for inner in stmts {
                 stmt(f, &inner.node, depth + 1)?;
             }
             writeln!(f, "{pad}}}")
         }
-        UnresolvedStmt::Use { path, name, public } => {
+        SourceStmt::Use { path, name, public } => {
             writeln!(
                 f,
                 "{pad}{}use {} ({})",
@@ -27,10 +27,10 @@ fn stmt(f: &mut Formatter<'_>, st: &UnresolvedStmt, depth: usize) -> fmt::Result
                 path.node.display()
             )
         }
-        UnresolvedStmt::FunctionDeclaration { name, signature } => {
+        SourceStmt::FunctionDeclaration { name, signature } => {
             writeln!(f, "{pad}{} : {}", name.node, signature)
         }
-        UnresolvedStmt::FunctionDefinition { name, clauses } => {
+        SourceStmt::FunctionDefinition { name, clauses } => {
             for c in clauses {
                 write!(f, "{pad}{}", name.node)?;
                 for p in &c.patterns {
@@ -43,15 +43,35 @@ fn stmt(f: &mut Formatter<'_>, st: &UnresolvedStmt, depth: usize) -> fmt::Result
             }
             Ok(())
         }
+        SourceStmt::Enum { name, variants } => {
+            write!(f, "{pad}enum {} {{", name.node)?;
+            for (i, variant) in variants.iter().enumerate() {
+                write!(f, "{}{}", if i == 0 { " " } else { ", " }, variant.node)?;
+            }
+            writeln!(f, " }}")
+        }
+        SourceStmt::Struct { name, fields } => {
+            write!(f, "{pad}struct {} {{", name.node)?;
+            for (i, (field, ty)) in fields.iter().enumerate() {
+                write!(
+                    f,
+                    "{}{}: {}",
+                    if i == 0 { " " } else { ", " },
+                    field.node,
+                    ty.node
+                )?;
+            }
+            writeln!(f, " }}")
+        }
     }
 }
 
 // prec: 0 = top level, 1 = operand of an operator, 2 = call argument
-fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
+fn expr(f: &mut Formatter<'_>, e: &SourceExpr, prec: u8) -> fmt::Result {
     match e {
-        UnresolvedExpr::Lit(l) => write!(f, "{l}"),
-        UnresolvedExpr::Ident(name) => write!(f, "{name}"),
-        UnresolvedExpr::List { elements } => {
+        SourceExpr::Lit(l) => write!(f, "{l}"),
+        SourceExpr::Ident(name) => write!(f, "{name}"),
+        SourceExpr::List { elements } => {
             write!(f, "[")?;
             for (i, x) in elements.iter().enumerate() {
                 if i > 0 {
@@ -61,7 +81,15 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             }
             write!(f, "]")
         }
-        UnresolvedExpr::Unary { op, expr: inner } => {
+        SourceExpr::StructLit { name, fields } => {
+            write!(f, "{} {{", name.node)?;
+            for (i, (field, value)) in fields.iter().enumerate() {
+                write!(f, "{}{}: ", if i == 0 { " " } else { ", " }, field.node)?;
+                expr(f, &value.node, 0)?;
+            }
+            write!(f, " }}")
+        }
+        SourceExpr::Unary { op, expr: inner } => {
             let paren = prec >= 2;
             if paren {
                 write!(f, "(")?;
@@ -73,7 +101,7 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             }
             Ok(())
         }
-        UnresolvedExpr::Binary { left, op, right } => {
+        SourceExpr::Binary { left, op, right } => {
             let paren = prec >= 1;
             if paren {
                 write!(f, "(")?;
@@ -86,10 +114,10 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             }
             Ok(())
         }
-        UnresolvedExpr::Call { .. } => {
+        SourceExpr::Call { .. } => {
             let mut args = Vec::new();
             let mut cur = e;
-            while let UnresolvedExpr::Call { function, arg } = cur {
+            while let SourceExpr::Call { function, arg } = cur {
                 args.push(&arg.node);
                 cur = &function.node;
             }
@@ -107,7 +135,7 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             }
             Ok(())
         }
-        UnresolvedExpr::If {
+        SourceExpr::If {
             branches,
             otherwise,
         } => {
@@ -128,7 +156,7 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             }
             Ok(())
         }
-        UnresolvedExpr::Lambda { pattern, body } => {
+        SourceExpr::Lambda { pattern, body } => {
             let paren = prec >= 1;
             if paren {
                 write!(f, "(")?;
@@ -141,7 +169,7 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             }
             Ok(())
         }
-        UnresolvedExpr::Block { stmts, result } => {
+        SourceExpr::Block { stmts, result } => {
             writeln!(f, "{{")?;
             for st in stmts {
                 stmt(f, &st.node, 1)?;
@@ -151,7 +179,7 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
             writeln!(f)?;
             write!(f, "}}")
         }
-        UnresolvedExpr::Path { segments, item } => {
+        SourceExpr::Path { segments, item } => {
             for s in segments {
                 write!(f, "{}.", s.node)?;
             }
@@ -160,13 +188,19 @@ fn expr(f: &mut Formatter<'_>, e: &UnresolvedExpr, prec: u8) -> fmt::Result {
     }
 }
 
-fn pat(f: &mut Formatter<'_>, p: &UnresolvedPat, atom: bool) -> fmt::Result {
+fn pat(f: &mut Formatter<'_>, p: &SourcePat, atom: bool) -> fmt::Result {
     match p {
-        UnresolvedPat::Any => write!(f, "_"),
-        UnresolvedPat::EmptyList => write!(f, "[]"),
-        UnresolvedPat::Lit(l) => write!(f, "{l}"),
-        UnresolvedPat::Param(name) => write!(f, "{name}"),
-        UnresolvedPat::Cons { x, xs } => {
+        SourcePat::Any => write!(f, "_"),
+        SourcePat::EmptyList => write!(f, "[]"),
+        SourcePat::Lit(l) => write!(f, "{l}"),
+        SourcePat::Param(name) => write!(f, "{name}"),
+        SourcePat::Ctor { segments, item } => {
+            for s in segments {
+                write!(f, "{}.", s.node)?;
+            }
+            write!(f, "{}", item.node)
+        }
+        SourcePat::Cons { x, xs } => {
             if atom {
                 write!(f, "(")?;
             }
@@ -179,7 +213,7 @@ fn pat(f: &mut Formatter<'_>, p: &UnresolvedPat, atom: bool) -> fmt::Result {
             }
             Ok(())
         }
-        UnresolvedPat::Group { patterns } => {
+        SourcePat::Group { patterns } => {
             if atom {
                 write!(f, "(")?;
             }
@@ -197,13 +231,13 @@ fn pat(f: &mut Formatter<'_>, p: &UnresolvedPat, atom: bool) -> fmt::Result {
     }
 }
 
-impl Display for Pretty<'_, UnresolvedStmt> {
+impl Display for Pretty<'_, SourceStmt> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         stmt(f, self.0, 0)
     }
 }
 
-impl Display for Pretty<'_, UnresolvedExpr> {
+impl Display for Pretty<'_, SourceExpr> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         expr(f, self.0, 0)
     }

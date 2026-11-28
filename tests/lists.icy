@@ -28,6 +28,8 @@ impure {
   check "cons adds to the front" (head 0 (cons 1 [2, 3]) == 1);
   check "cons keeps the tail" (head 0 (tailOf (cons 1 (cons 2 []))) == 2);
   check "nested cons patterns" (second 0 [1, 2, 3] == 2);
+  check "nested cons pattern on empty list" (second 0 [] == 0);
+  check "nested cons pattern on short list" (second 0 [1] == 0);
   check "cons builds a list recursively" (sum (cons 1 (cons 2 [])) == 3);
   check "cons works with strings" (head "" (cons "a" ["b"]) == "a");
   check "cons works with booleans" (head false (cons true [false]));

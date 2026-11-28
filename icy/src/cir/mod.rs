@@ -9,7 +9,7 @@ pub use print::Pretty;
 use crate::{
     checker::{GenericSignature, TypedClause, TypedExpr, TypedExprKind, TypedFunction, TypedStmt},
     ice,
-    model::{BinOp, Lit, Loc, Located, LocatedExt as _, Pat, Ty, UnaryOp},
+    model::{BinOp, Lit, Loc, Located, LocatedExt as _, Pat, Type, UnaryOp},
     resolver::SymbolId,
 };
 use oxc_index::IndexVec;
@@ -53,7 +53,7 @@ impl<'sym> Cir<'sym> {
         &self,
         sym: SymbolId,
         clauses: Vec<TypedClause>,
-        ty: Ty,
+        ty: Type,
         loc: Loc,
     ) -> CirFunction {
         let arity = clauses[0].patterns.len();
@@ -97,6 +97,22 @@ impl<'sym> Cir<'sym> {
                 otherwise,
             } => self.lower_if(branches, *otherwise, ty, loc),
             TypedExprKind::List { elements } => self.lower_list(elements, ty, loc),
+            TypedExprKind::StructLit { fields } => CirExpr::new(
+                CirExprKind::StructLit {
+                    fields: fields.into_iter().map(|f| self.lower_expr(f)).collect(),
+                },
+                ty,
+            )
+            .at(loc),
+            TypedExprKind::Ctor { tag } => CirExpr::new(CirExprKind::Ctor { tag }, ty).at(loc),
+            TypedExprKind::Field { object, index } => CirExpr::new(
+                CirExprKind::Field {
+                    object: Box::new(self.lower_expr(*object)),
+                    index,
+                },
+                ty,
+            )
+            .at(loc),
             TypedExprKind::Block { stmts, result } => self.lower_block(stmts, *result, ty, loc),
             TypedExprKind::Lambda { pattern, body } => self.lower_lambda(pattern, *body, ty, loc),
             TypedExprKind::Path { .. } => {
@@ -109,7 +125,7 @@ impl<'sym> Cir<'sym> {
         &self,
         op: UnaryOp,
         expr: Located<TypedExpr>,
-        ty: Ty,
+        ty: Type,
         loc: Loc,
     ) -> Located<CirExpr> {
         CirExpr::new(
@@ -127,7 +143,7 @@ impl<'sym> Cir<'sym> {
         left: Located<TypedExpr>,
         op: BinOp,
         right: Located<TypedExpr>,
-        ty: Ty,
+        ty: Type,
         loc: Loc,
     ) -> Located<CirExpr> {
         CirExpr::new(
@@ -145,7 +161,7 @@ impl<'sym> Cir<'sym> {
         &self,
         function: Located<TypedExpr>,
         arg: Located<TypedExpr>,
-        ty: Ty,
+        ty: Type,
         loc: Loc,
     ) -> Located<CirExpr> {
         let mut args = vec![self.lower_expr(arg)];
@@ -171,7 +187,7 @@ impl<'sym> Cir<'sym> {
         &self,
         branches: Vec<(Located<TypedExpr>, Located<TypedExpr>)>,
         otherwise: Located<TypedExpr>,
-        ty: Ty,
+        ty: Type,
         loc: Loc,
     ) -> Located<CirExpr> {
         CirExpr::new(
@@ -187,7 +203,12 @@ impl<'sym> Cir<'sym> {
         .at(loc)
     }
 
-    fn lower_list(&self, elements: Vec<Located<TypedExpr>>, ty: Ty, loc: Loc) -> Located<CirExpr> {
+    fn lower_list(
+        &self,
+        elements: Vec<Located<TypedExpr>>,
+        ty: Type,
+        loc: Loc,
+    ) -> Located<CirExpr> {
         CirExpr::new(
             CirExprKind::List {
                 elements: elements.into_iter().map(|e| self.lower_expr(e)).collect(),
@@ -201,7 +222,7 @@ impl<'sym> Cir<'sym> {
         &self,
         stmts: Vec<Located<TypedStmt>>,
         result: Located<TypedExpr>,
-        ty: Ty,
+        ty: Type,
         loc: Loc,
     ) -> Located<CirExpr> {
         CirExpr::new(
@@ -218,7 +239,7 @@ impl<'sym> Cir<'sym> {
         &self,
         pattern: Located<Pat>,
         body: Located<TypedExpr>,
-        ty: Ty,
+        ty: Type,
         loc: Loc,
     ) -> Located<CirExpr> {
         CirExpr::new(
@@ -234,7 +255,7 @@ impl<'sym> Cir<'sym> {
     fn clause_condition(
         &self,
         clause: TypedClause,
-        param_types: &[Ty],
+        param_types: &[Type],
     ) -> (Located<CirExpr>, Located<CirExpr>) {
         let mut conjuncts = Vec::new();
         let mut bindings: Vec<(SymbolId, Located<CirExpr>)> = Vec::new();
@@ -249,14 +270,12 @@ impl<'sym> Cir<'sym> {
             Self::compile_pattern(p, scrutinee, &mut conjuncts, &mut bindings);
         }
 
-        let cond = conjuncts.into_iter().reduce(and).unwrap_or_else(|| {
-            CirExpr::new(CirExprKind::Lit(Lit::Bool(true)), Ty::Bool)
-                .at(patterns_loc.unwrap_or(clause.body.loc))
-        });
+        let cond_loc = patterns_loc.unwrap_or(clause.body.loc);
+        let cond = and_all(conjuncts, cond_loc);
 
         let mut body = self.lower_expr(clause.body);
         for (sym, value) in bindings.into_iter().rev() {
-            let body_ty = body.node.ty.clone();
+            let body_type = body.node.ty.clone();
             let loc = value.loc.merge(body.loc);
             body = CirExpr::new(
                 CirExprKind::LetIn {
@@ -264,7 +283,7 @@ impl<'sym> Cir<'sym> {
                     let_value: Box::new(value),
                     in_body: Box::new(body),
                 },
-                body_ty,
+                body_type,
             )
             .at(loc);
         }
@@ -281,33 +300,35 @@ impl<'sym> Cir<'sym> {
         match pat.node {
             Pat::Any => {}
             Pat::EmptyList => {
-                conjuncts
-                    .push(CirExpr::new(CirExprKind::IsNil(Box::new(scrutinee)), Ty::Bool).at(loc));
+                conjuncts.push(
+                    CirExpr::new(CirExprKind::IsNil(Box::new(scrutinee)), Type::Bool).at(loc),
+                );
             }
             Pat::Cons { x, xs } => {
-                let elem_ty = match &scrutinee.node.ty {
-                    Ty::List { elements } => *elements.clone(),
+                let elem_type = match &scrutinee.node.ty {
+                    Type::List { elements } => *elements.clone(),
                     other => ice!(scrutinee.loc, "expected list type, got {other:?}"),
                 };
-                let list_ty = scrutinee.node.ty.clone();
+                let list_type = scrutinee.node.ty.clone();
 
                 let is_nil =
-                    CirExpr::new(CirExprKind::IsNil(Box::new(scrutinee.clone())), Ty::Bool).at(loc);
+                    CirExpr::new(CirExprKind::IsNil(Box::new(scrutinee.clone())), Type::Bool)
+                        .at(loc);
                 conjuncts.push(
                     CirExpr::new(
                         CirExprKind::Unary {
                             op: UnaryOp::Not,
                             expr: Box::new(is_nil),
                         },
-                        Ty::Bool,
+                        Type::Bool,
                     )
                     .at(loc),
                 );
 
                 let head_expr =
-                    CirExpr::new(CirExprKind::Head(Box::new(scrutinee.clone())), elem_ty).at(loc);
+                    CirExpr::new(CirExprKind::Head(Box::new(scrutinee.clone())), elem_type).at(loc);
                 let tail_expr =
-                    CirExpr::new(CirExprKind::Tail(Box::new(scrutinee)), list_ty).at(loc);
+                    CirExpr::new(CirExprKind::Tail(Box::new(scrutinee)), list_type).at(loc);
 
                 Self::compile_pattern(*x, head_expr, conjuncts, bindings);
                 Self::compile_pattern(*xs, tail_expr, conjuncts, bindings);
@@ -348,16 +369,28 @@ impl<'sym> Cir<'sym> {
                 let ty = scrutinee.node.ty.clone();
                 conjuncts.push(conjunct(scrutinee, lower_lit(value, ty, loc)));
             }
+            Pat::Ctor { tag, .. } => {
+                conjuncts.push(
+                    CirExpr::new(
+                        CirExprKind::IsTag {
+                            expr: Box::new(scrutinee),
+                            tag,
+                        },
+                        Type::Bool,
+                    )
+                    .at(loc),
+                );
+            }
             Pat::Param(sym) => bindings.push((sym, scrutinee)),
         }
     }
 
-    fn function_types(&self, sym: SymbolId, ty: Ty, arity: usize, loc: Loc) -> (Vec<Ty>, Ty) {
+    fn function_types(&self, sym: SymbolId, ty: Type, arity: usize, loc: Loc) -> (Vec<Type>, Type) {
         let mut param_types = Vec::with_capacity(arity);
         let mut cur = ty;
         for _ in 0..arity {
             match cur {
-                Ty::Arrow { param, ret } => {
+                Type::Arrow { param, ret } => {
                     param_types.push(*param);
                     cur = *ret;
                 }
@@ -372,11 +405,11 @@ impl<'sym> Cir<'sym> {
     }
 }
 
-fn lower_lit(value: Lit, ty: Ty, loc: Loc) -> Located<CirExpr> {
+fn lower_lit(value: Lit, ty: Type, loc: Loc) -> Located<CirExpr> {
     CirExpr::new(CirExprKind::Lit(value), ty).at(loc)
 }
 
-fn lower_ident(sym: SymbolId, ty: Ty, loc: Loc) -> Located<CirExpr> {
+fn lower_ident(sym: SymbolId, ty: Type, loc: Loc) -> Located<CirExpr> {
     CirExpr::new(CirExprKind::Ident(sym), ty).at(loc)
 }
 
@@ -388,54 +421,49 @@ fn conjunct(left: Located<CirExpr>, right: Located<CirExpr>) -> Located<CirExpr>
             op: BinOp::Eq,
             right: Box::new(right),
         },
-        Ty::Bool,
+        Type::Bool,
     )
     .at(loc)
 }
 
-fn and(left: Located<CirExpr>, right: Located<CirExpr>) -> Located<CirExpr> {
-    let loc = left.loc.merge(right.loc);
-    CirExpr::new(
-        CirExprKind::Binary {
-            left: Box::new(left),
-            op: BinOp::And,
-            right: Box::new(right),
-        },
-        Ty::Bool,
-    )
-    .at(loc)
+fn bool_lit(value: bool, loc: Loc) -> Located<CirExpr> {
+    CirExpr::new(CirExprKind::Lit(Lit::Bool(value)), Type::Bool).at(loc)
 }
 
 fn and_all(cs: Vec<Located<CirExpr>>, loc: Loc) -> Located<CirExpr> {
-    cs.into_iter()
-        .reduce(|a, b| {
-            let merged = a.loc.merge(b.loc);
-            CirExpr::new(
-                CirExprKind::Binary {
-                    left: Box::new(a),
-                    op: BinOp::And,
-                    right: Box::new(b),
-                },
-                Ty::Bool,
-            )
-            .at(merged)
-        })
-        .unwrap_or_else(|| CirExpr::new(CirExprKind::Lit(Lit::Bool(true)), Ty::Bool).at(loc))
+    let mut cs = cs.into_iter().rev();
+    let Some(mut acc) = cs.next() else {
+        return bool_lit(true, loc);
+    };
+    for c in cs {
+        let merged = c.loc.merge(acc.loc);
+        acc = CirExpr::new(
+            CirExprKind::If {
+                branches: vec![(c, acc)],
+                otherwise: Box::new(bool_lit(false, merged)),
+            },
+            Type::Bool,
+        )
+        .at(merged);
+    }
+    acc
 }
 
 fn or_all(cs: Vec<Located<CirExpr>>, loc: Loc) -> Located<CirExpr> {
-    cs.into_iter()
-        .reduce(|a, b| {
-            let merged = a.loc.merge(b.loc);
-            CirExpr::new(
-                CirExprKind::Binary {
-                    left: Box::new(a),
-                    op: BinOp::Or,
-                    right: Box::new(b),
-                },
-                Ty::Bool,
-            )
-            .at(merged)
-        })
-        .unwrap_or_else(|| CirExpr::new(CirExprKind::Lit(Lit::Bool(false)), Ty::Bool).at(loc))
+    let mut cs = cs.into_iter().rev();
+    let Some(mut acc) = cs.next() else {
+        return bool_lit(false, loc);
+    };
+    for c in cs {
+        let merged = c.loc.merge(acc.loc);
+        acc = CirExpr::new(
+            CirExprKind::If {
+                branches: vec![(c, bool_lit(true, merged))],
+                otherwise: Box::new(acc),
+            },
+            Type::Bool,
+        )
+        .at(merged);
+    }
+    acc
 }

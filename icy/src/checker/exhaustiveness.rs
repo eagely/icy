@@ -1,24 +1,28 @@
-use crate::model::Ty;
+use crate::{
+    model::{Type, TypeDef, TypeDefs},
+    resolver::Symbols,
+};
 
 pub enum Ctor {
     True,
     False,
     Empty,
     Cons,
+    Variant { tag: u32, name: String },
 }
 
 impl Ctor {
     pub const fn arity(&self) -> usize {
         match self {
-            Self::True | Self::False | Self::Empty => 0,
+            Self::True | Self::False | Self::Empty | Self::Variant { .. } => 0,
             Self::Cons => 2,
         }
     }
 
-    pub fn field_tys(&self, ty: &Ty) -> Vec<Ty> {
+    pub fn field_types(&self, ty: &Type) -> Vec<Type> {
         match self {
             Self::Cons => match ty {
-                Ty::List { elements } => vec![(**elements).clone(), ty.clone()],
+                Type::List { elements } => vec![(**elements).clone(), ty.clone()],
                 _ => unreachable!("Cons constructor only applies to list types"),
             },
             _ => Vec::new(),
@@ -31,13 +35,27 @@ impl Ctor {
             Self::False => "false".to_string(),
             Self::Empty => "[]".to_string(),
             Self::Cons => format!("{}:{}", fields[0], fields[1]),
+            Self::Variant { name, .. } => name.clone(),
         }
     }
 
-    pub fn of(ty: &Ty) -> Option<Vec<Self>> {
+    pub fn of(ty: &Type, defs: &TypeDefs, symbols: &Symbols) -> Option<Vec<Self>> {
         match ty {
-            Ty::Bool => Some(vec![Self::True, Self::False]),
-            Ty::List { .. } => Some(vec![Self::Empty, Self::Cons]),
+            Type::Bool => Some(vec![Self::True, Self::False]),
+            Type::List { .. } => Some(vec![Self::Empty, Self::Cons]),
+            Type::Named(owner) => match defs.get(owner)? {
+                TypeDef::Enum { variants } => Some(
+                    variants
+                        .iter()
+                        .enumerate()
+                        .map(|(tag, variant)| Self::Variant {
+                            tag: tag as u32,
+                            name: symbols[*variant].node.clone(),
+                        })
+                        .collect(),
+                ),
+                TypeDef::Struct { .. } => None,
+            },
             _ => None,
         }
     }

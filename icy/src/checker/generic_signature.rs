@@ -1,7 +1,7 @@
-use crate::model::Ty;
+use crate::model::Type;
 
 #[derive(Clone, Debug)]
 pub struct GenericSignature {
-    pub params: Vec<Ty>,
-    pub ret: Ty,
+    pub params: Vec<Type>,
+    pub ret: Type,
 }

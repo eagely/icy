@@ -1,16 +1,20 @@
 use crate::{
-    model::{Located, Pat},
-    resolver::{ResolvedExpr, ResolvedFunction, ResolvedStmt, SymbolId},
+    model::Pat,
+    resolver::{ResolvedExpr, ResolvedFunction, ResolvedStmt, Signature, SymbolId, Symbols},
 };
-use oxc_index::IndexVec;
 use std::fmt::{self, Display, Formatter};
-
-type Symbols = IndexVec<SymbolId, Located<String>>;
 
 pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
 
 fn sym(f: &mut Formatter<'_>, s: &Symbols, id: SymbolId) -> fmt::Result {
     write!(f, "{}#{}", s[id].node, id.index())
+}
+
+fn signature(f: &mut Formatter<'_>, s: &Symbols, sig: &Signature) -> fmt::Result {
+    for p in &sig.params {
+        write!(f, "{} -> ", p.node.display(s))?;
+    }
+    write!(f, "{}", sig.ret.node.display(s))
 }
 
 fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> fmt::Result {
@@ -36,7 +40,9 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
             if let Some(d) = declared {
                 write!(f, "{pad}")?;
                 sym(f, s, *id)?;
-                writeln!(f, " : {}", d.node)?;
+                write!(f, " : ")?;
+                signature(f, s, &d.node)?;
+                writeln!(f)?;
             }
             for c in clauses {
                 write!(f, "{pad}")?;
@@ -50,6 +56,27 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
                 writeln!(f)?;
             }
             Ok(())
+        }
+        ResolvedStmt::Enum { name, items } => {
+            write!(f, "{pad}enum ")?;
+            sym(f, s, *name)?;
+            write!(f, " {{")?;
+            for (i, item) in items.iter().enumerate() {
+                write!(f, "{}", if i == 0 { " " } else { ", " })?;
+                sym(f, s, *item)?;
+            }
+            writeln!(f, " }}")
+        }
+        ResolvedStmt::Struct { name, fields } => {
+            write!(f, "{pad}struct ")?;
+            sym(f, s, *name)?;
+            write!(f, " {{")?;
+            for (i, (field, ty)) in fields.iter().enumerate() {
+                write!(f, "{}", if i == 0 { " " } else { ", " })?;
+                sym(f, s, *field)?;
+                write!(f, ": {}", ty.node.display(s))?;
+            }
+            writeln!(f, " }}")
         }
     }
 }
@@ -160,6 +187,24 @@ fn expr(f: &mut Formatter<'_>, s: &Symbols, e: &ResolvedExpr, prec: u8) -> fmt::
             write!(f, "}}")
         }
         ResolvedExpr::Path { module, item } => write!(f, "{}.{}", module.display(), item.node),
+        ResolvedExpr::Ctor { owner, variant, .. } => {
+            sym(f, s, *owner)?;
+            write!(f, ".")?;
+            sym(f, s, *variant)
+        }
+        ResolvedExpr::StructLit { owner, fields } => {
+            sym(f, s, *owner)?;
+            write!(f, " {{")?;
+            for (i, (field, value)) in fields.iter().enumerate() {
+                write!(f, "{}{}: ", if i == 0 { " " } else { ", " }, field.node)?;
+                expr(f, s, &value.node, 0)?;
+            }
+            write!(f, " }}")
+        }
+        ResolvedExpr::Field { object, field } => {
+            expr(f, s, &object.node, 2)?;
+            write!(f, ".{}", field.node)
+        }
     }
 }
 
@@ -169,6 +214,11 @@ fn pat(f: &mut Formatter<'_>, s: &Symbols, p: &Pat, atom: bool) -> fmt::Result {
         Pat::EmptyList => write!(f, "[]"),
         Pat::Lit(l) => write!(f, "{l}"),
         Pat::Param(id) => sym(f, s, *id),
+        Pat::Ctor { owner, variant, .. } => {
+            sym(f, s, *owner)?;
+            write!(f, ".")?;
+            sym(f, s, *variant)
+        }
         Pat::Cons { x, xs } => {
             if atom {
                 write!(f, "(")?;

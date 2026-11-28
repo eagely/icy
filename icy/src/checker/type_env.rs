@@ -1,12 +1,12 @@
-use crate::{checker::Scheme, intrinsics::Intrinsic, model::Ty, resolver::SymbolId};
+use crate::{checker::Scheme, intrinsics::Intrinsic, model::Type, resolver::SymbolId};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-pub struct TyEnv {
+pub struct TypeEnv {
     pub bindings: HashMap<SymbolId, Scheme>,
     pub parent: Option<Rc<RefCell<Self>>>,
 }
 
-impl TyEnv {
+impl TypeEnv {
     pub fn root(builtins: &HashMap<&'static str, SymbolId>) -> Rc<RefCell<Self>> {
         let mut bindings = HashMap::new();
 
@@ -41,7 +41,7 @@ impl TyEnv {
         self.bindings.insert(sym, scheme);
     }
 
-    pub fn set_mono(&mut self, sym: SymbolId, ty: Ty) {
+    pub fn set_mono(&mut self, sym: SymbolId, ty: Type) {
         self.set(sym, Scheme::mono(ty));
     }
 }

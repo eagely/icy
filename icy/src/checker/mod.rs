@@ -4,7 +4,7 @@ mod generic_signature;
 mod infer_ctx;
 mod print;
 mod scheme;
-mod ty_env;
+mod type_env;
 mod typed_clause;
 mod typed_expr;
 mod typed_stmt;
@@ -14,7 +14,7 @@ pub use generic_signature::GenericSignature;
 pub use infer_ctx::InferCtx;
 pub use print::Pretty;
 pub use scheme::Scheme;
-pub use ty_env::TyEnv;
+pub use type_env::TypeEnv;
 pub use typed_clause::TypedClause;
 pub use typed_expr::{TypedExpr, TypedExprKind};
 pub use typed_stmt::{TypedFunction, TypedStmt};
@@ -22,9 +22,10 @@ pub use typed_stmt::{TypedFunction, TypedStmt};
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _, Warning, WarningKind},
     err, error,
-    model::{BinOp, Lit, Loc, Located, LocatedExt, Pat, Ty, TyVar, UnaryOp},
+    model::{BinOp, Lit, Loc, Located, LocatedExt, Pat, Type, TypeDef, TypeDefs, TypeVar, UnaryOp},
     resolver::{
-        Resolved, ResolvedClause, ResolvedExpr, ResolvedFunction, ResolvedStmt, Signature, SymbolId,
+        Resolved, ResolvedClause, ResolvedExpr, ResolvedFunction, ResolvedStmt, Signature,
+        SymbolId, Symbols,
     },
 };
 use exhaustiveness::Ctor;
@@ -54,21 +55,22 @@ pub fn check(
         builtins,
     } = resolved;
     let ctx = InferCtx::new();
-    let mut checker = Checker::new(TyEnv::root(&builtins), ctx, deps, symbols);
+    let mut checker = Checker::new(TypeEnv::root(&builtins), ctx, deps, symbols);
     checker.check(ast, symbols, &private_symbols)
 }
 
 struct Checker<'a> {
-    env: Rc<RefCell<TyEnv>>,
+    env: Rc<RefCell<TypeEnv>>,
     ctx: InferCtx,
     deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
     warnings: Vec<Warning>,
     symbols: &'a IndexVec<SymbolId, Located<String>>,
+    type_defs: TypeDefs,
 }
 
 impl<'a> Checker<'a> {
-    const fn new(
-        env: Rc<RefCell<TyEnv>>,
+    fn new(
+        env: Rc<RefCell<TypeEnv>>,
         ctx: InferCtx,
         deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
         symbols: &'a IndexVec<SymbolId, Located<String>>,
@@ -79,6 +81,7 @@ impl<'a> Checker<'a> {
             deps,
             warnings: Vec::new(),
             symbols,
+            type_defs: TypeDefs::new(),
         }
     }
 
@@ -122,52 +125,77 @@ impl<'a> Checker<'a> {
 
     fn hoist(&mut self, stmts: &[Located<ResolvedStmt>]) {
         for stmt in stmts {
-            if let ResolvedStmt::Function(ResolvedFunction {
-                sym,
-                declared,
-                clauses,
-            }) = &stmt.node
-            {
-                let arity = clauses.first().map_or(0, |c| c.patterns.len());
-                let self_ty = declared.as_ref().map_or_else(
-                    || {
-                        let param_tys: Vec<Ty> = (0..arity).map(|_| Ty::fresh()).collect();
-                        let ret_ty = Ty::fresh();
-                        param_tys.iter().rev().fold(ret_ty, |acc, p| Ty::Arrow {
-                            param: Box::new(p.clone()),
-                            ret: Box::new(acc),
-                        })
-                    },
-                    |sig| self.instantiate(&Self::scheme_from_declaration(sig)),
-                );
+            match &stmt.node {
+                ResolvedStmt::Function(ResolvedFunction {
+                    sym,
+                    declared,
+                    clauses,
+                }) => {
+                    let arity = clauses.first().map_or(0, |c| c.patterns.len());
+                    let self_type = declared.as_ref().map_or_else(
+                        || {
+                            let param_types: Vec<Type> =
+                                (0..arity).map(|_| Type::fresh()).collect();
+                            let ret_type = Type::fresh();
+                            param_types
+                                .iter()
+                                .rev()
+                                .fold(ret_type, |acc, p| Type::Arrow {
+                                    param: Box::new(p.clone()),
+                                    ret: Box::new(acc),
+                                })
+                        },
+                        |sig| self.instantiate(&Self::scheme_from_declaration(sig)),
+                    );
 
-                self.env.borrow_mut().set_mono(*sym, self_ty);
+                    self.env.borrow_mut().set_mono(*sym, self_type);
+                }
+                ResolvedStmt::Enum { name, items } => {
+                    self.type_defs.insert(
+                        *name,
+                        TypeDef::Enum {
+                            variants: items.clone(),
+                        },
+                    );
+                }
+                ResolvedStmt::Struct { name, fields } => {
+                    self.type_defs.insert(
+                        *name,
+                        TypeDef::Struct {
+                            fields: fields
+                                .iter()
+                                .map(|(field, ty)| (*field, ty.node.clone()))
+                                .collect(),
+                        },
+                    );
+                }
+                ResolvedStmt::Expr(_) | ResolvedStmt::Impure(_) => {}
             }
         }
     }
 
     fn scheme_from_declaration(sig: &Located<Signature>) -> Scheme {
-        let raw_ty = sig
-            .node
-            .params
-            .iter()
-            .rev()
-            .fold(sig.node.ret.node.clone(), |acc, param| Ty::Arrow {
-                param: Box::new(param.node.clone()),
-                ret: Box::new(acc),
-            });
+        let raw_type =
+            sig.node
+                .params
+                .iter()
+                .rev()
+                .fold(sig.node.ret.node.clone(), |acc, param| Type::Arrow {
+                    param: Box::new(param.node.clone()),
+                    ret: Box::new(acc),
+                });
 
         let mut vars = HashSet::new();
-        raw_ty.free_vars(&mut vars);
+        raw_type.free_vars(&mut vars);
 
         Scheme {
             vars: vars.into_iter().collect(),
             constraints: Vec::new(),
-            ty: raw_ty,
+            ty: raw_type,
         }
     }
 
-    fn env_free_vars(env: &Rc<RefCell<TyEnv>>, skip: SymbolId) -> HashSet<TyVar> {
+    fn env_free_vars(env: &Rc<RefCell<TypeEnv>>, skip: SymbolId) -> HashSet<TypeVar> {
         let mut out = HashSet::new();
         for (sym, scheme) in &env.borrow().bindings {
             if *sym == skip {
@@ -187,17 +215,17 @@ impl<'a> Checker<'a> {
         out
     }
 
-    fn generalize(&mut self, ty: &Ty, skip: SymbolId) -> Scheme {
-        let mut ty_vars = HashSet::new();
-        ty.free_vars(&mut ty_vars);
+    fn generalize(&mut self, ty: &Type, skip: SymbolId) -> Scheme {
+        let mut type_vars = HashSet::new();
+        ty.free_vars(&mut type_vars);
         let env_vars = Self::env_free_vars(&self.env, skip);
-        let vars: Vec<TyVar> = ty_vars.difference(&env_vars).cloned().collect();
+        let vars: Vec<TypeVar> = type_vars.difference(&env_vars).cloned().collect();
 
         let (mine, rest) = take(&mut self.ctx.constraints).into_iter().partition(|c| {
             let v = match &c.node {
                 Constraint::Addable(v) | Constraint::Numeric(v) => v,
             };
-            matches!(Ty::Var(v.clone()).zonk(), Ty::Var(resolved) if vars.contains(&resolved))
+            matches!(Type::Var(v.clone()).zonk(), Type::Var(resolved) if vars.contains(&resolved))
         });
         self.ctx.constraints = rest;
         Scheme {
@@ -207,17 +235,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn instantiate(&mut self, scheme: &Scheme) -> Ty {
-        let mapping: HashMap<TyVar, Ty> = scheme
+    fn instantiate(&mut self, scheme: &Scheme) -> Type {
+        let mapping: HashMap<TypeVar, Type> = scheme
             .vars
             .iter()
             .cloned()
-            .map(|v| (v, Ty::fresh()))
+            .map(|v| (v, Type::fresh()))
             .collect();
         for c in &scheme.constraints {
             let fresh = match &c.node {
                 Constraint::Addable(v) | Constraint::Numeric(v) => match mapping.get(v) {
-                    Some(Ty::Var(fresh)) => fresh.clone(),
+                    Some(Type::Var(fresh)) => fresh.clone(),
                     _ => continue,
                 },
             };
@@ -233,9 +261,9 @@ impl<'a> Checker<'a> {
     fn check_constraints(&mut self) -> Result<()> {
         for c in take(&mut self.ctx.constraints) {
             match c.node {
-                Constraint::Addable(v) => match Ty::Var(v).zonk() {
-                    Ty::Float | Ty::Int | Ty::Str => {}
-                    Ty::Var(_) => {
+                Constraint::Addable(v) => match Type::Var(v).zonk() {
+                    Type::Float | Type::Int | Type::Str => {}
+                    Type::Var(_) => {
                         self.warnings.push(Warning::with_help(
                         WarningKind::UnusedGeneric,
                         c.loc,
@@ -247,14 +275,15 @@ impl<'a> Checker<'a> {
                             ErrorKind::TypeMismatch,
                             c.loc,
                             format!(
-                                "Incorrect types for `+`, expected Float, Int, or Str, found {other}"
+                                "Incorrect types for `+`, expected Float, Int, or Str, found {}",
+                                other.display(self.symbols)
                             )
                         );
                     }
                 },
-                Constraint::Numeric(v) => match Ty::Var(v).zonk() {
-                    Ty::Int | Ty::Float => {}
-                    Ty::Var(_) => self.warnings.push(Warning::with_help(
+                Constraint::Numeric(v) => match Type::Var(v).zonk() {
+                    Type::Int | Type::Float => {}
+                    Type::Var(_) => self.warnings.push(Warning::with_help(
                         WarningKind::UnusedGeneric,
                         c.loc,
                         "Ambiguous numeric type, expected Float or Int, found an unresolved generic type",
@@ -264,7 +293,8 @@ impl<'a> Checker<'a> {
                             ErrorKind::TypeMismatch,
                             c.loc,
                             format!(
-                                "Incorrect types for numeric operator, expected Float or Int, found {other}"
+                                "Incorrect types for numeric operator, expected Float or Int, found {}",
+                                other.display(self.symbols)
                             )
                         );
                     }
@@ -282,13 +312,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_exhaustiveness(definitions: &[TypedClause], param_tys: &[Ty], loc: Loc) -> Result<()> {
+    fn check_exhaustiveness(
+        &self,
+        definitions: &[TypedClause],
+        param_types: &[Type],
+        loc: Loc,
+    ) -> Result<()> {
         let rows: Vec<Vec<Pat>> = definitions
             .iter()
             .map(|c| c.patterns.iter().map(|p| p.node.clone()).collect())
             .collect();
 
-        if let Some(witness) = Self::find_unmatched_matrix(&rows, param_tys) {
+        if let Some(witness) = self.find_unmatched_matrix(&rows, param_types) {
             return err!(
                 ErrorKind::NonExhaustiveMatch,
                 loc,
@@ -301,8 +336,8 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    fn find_unmatched_matrix(rows: &[Vec<Pat>], tys: &[Ty]) -> Option<Vec<String>> {
-        if tys.is_empty() {
+    fn find_unmatched_matrix(&self, rows: &[Vec<Pat>], types: &[Type]) -> Option<Vec<String>> {
+        if types.is_empty() {
             return if rows.is_empty() {
                 Some(Vec::new())
             } else {
@@ -315,10 +350,10 @@ impl<'a> Checker<'a> {
         }
 
         let rows = Self::expand_first_column(rows);
-        let first_ty = tys[0].zonk();
-        let rest_tys = &tys[1..];
+        let first_type = types[0].zonk();
+        let rest_types = &types[1..];
 
-        match Ctor::of(&first_ty) {
+        match Ctor::of(&first_type, &self.type_defs, self.symbols) {
             None => {
                 let default_rows: Vec<Vec<Pat>> = rows
                     .iter()
@@ -326,10 +361,11 @@ impl<'a> Checker<'a> {
                     .map(|row| row[1..].to_vec())
                     .collect();
 
-                Self::find_unmatched_matrix(&default_rows, rest_tys).map(|mut witness| {
-                    witness.insert(0, "_".to_string());
-                    witness
-                })
+                self.find_unmatched_matrix(&default_rows, rest_types)
+                    .map(|mut witness| {
+                        witness.insert(0, "_".to_string());
+                        witness
+                    })
             }
             Some(ctors) => {
                 for ctor in ctors {
@@ -343,13 +379,13 @@ impl<'a> Checker<'a> {
                         })
                         .collect();
 
-                    let sub_tys: Vec<Ty> = ctor
-                        .field_tys(&first_ty)
+                    let sub_types: Vec<Type> = ctor
+                        .field_types(&first_type)
                         .into_iter()
-                        .chain(rest_tys.iter().cloned())
+                        .chain(rest_types.iter().cloned())
                         .collect();
 
-                    if let Some(mut witness) = Self::find_unmatched_matrix(&spec_rows, &sub_tys) {
+                    if let Some(mut witness) = self.find_unmatched_matrix(&spec_rows, &sub_types) {
                         let rest_witness = witness.split_off(ctor.arity());
                         let mut result = vec![ctor.render(&witness)];
                         result.extend(rest_witness);
@@ -385,6 +421,9 @@ impl<'a> Checker<'a> {
             | (Pat::Lit(Lit::Bool(false)), Ctor::False)
             | (Pat::EmptyList, Ctor::Empty) => Some(Vec::new()),
             (Pat::Cons { x, xs }, Ctor::Cons) => Some(vec![x.node.clone(), xs.node.clone()]),
+            (Pat::Ctor { tag, .. }, Ctor::Variant { tag: ctor_tag, .. }) if tag == ctor_tag => {
+                Some(Vec::new())
+            }
             (Pat::Group { .. }, _) => {
                 unreachable!("Group patterns are expanded before specialization")
             }
@@ -394,39 +433,41 @@ impl<'a> Checker<'a> {
 
     fn bind_pattern(
         pattern: &Located<Pat>,
-        ty: Ty,
-        bound: &mut HashMap<SymbolId, Ty>,
+        ty: Type,
+        bound: &mut HashMap<SymbolId, Type>,
+        symbols: &Symbols,
     ) -> Result<()> {
         match &pattern.node {
             Pat::Any => Ok(()),
             Pat::EmptyList => {
-                let list_ty = Ty::List {
-                    elements: Box::new(Ty::fresh()),
+                let list_type = Type::List {
+                    elements: Box::new(Type::fresh()),
                 };
-                ty.unify(&list_ty, pattern.loc)
+                ty.unify(&list_type, pattern.loc, symbols)
             }
             Pat::Param(sym) => {
                 bound.insert(*sym, ty);
                 Ok(())
             }
-            Pat::Lit(value) => ty.unify(&Ty::from(value), pattern.loc),
+            Pat::Lit(value) => ty.unify(&Type::from(value), pattern.loc, symbols),
             Pat::Cons { x, xs } => {
-                let elem_ty = Ty::fresh();
-                let list_ty = Ty::List {
-                    elements: Box::new(elem_ty.clone()),
+                let elem_type = Type::fresh();
+                let list_type = Type::List {
+                    elements: Box::new(elem_type.clone()),
                 };
-                ty.unify(&list_ty, pattern.loc)?;
-                Self::bind_pattern(x, elem_ty, bound)?;
-                Self::bind_pattern(xs, list_ty, bound)
+                ty.unify(&list_type, pattern.loc, symbols)?;
+                Self::bind_pattern(x, elem_type, bound, symbols)?;
+                Self::bind_pattern(xs, list_type, bound, symbols)
             }
+            Pat::Ctor { owner, .. } => ty.unify(&Type::Named(*owner), pattern.loc, symbols),
             Pat::Group { patterns } => {
-                let mut merged: HashMap<SymbolId, Ty> = HashMap::new();
+                let mut merged: HashMap<SymbolId, Type> = HashMap::new();
                 for alt in patterns {
                     let mut alt_bound = HashMap::new();
-                    Self::bind_pattern(alt, ty.clone(), &mut alt_bound)?;
+                    Self::bind_pattern(alt, ty.clone(), &mut alt_bound, symbols)?;
                     for (sym, t) in alt_bound {
                         match merged.get(&sym) {
-                            Some(existing) => existing.unify(&t, pattern.loc)?,
+                            Some(existing) => existing.unify(&t, pattern.loc, symbols)?,
                             None => {
                                 merged.insert(sym, t);
                             }
@@ -442,7 +483,7 @@ impl<'a> Checker<'a> {
     fn infer_expr(&mut self, expr: Located<ResolvedExpr>) -> Result<Located<TypedExpr>> {
         let (kind, ty) = match expr.node {
             ResolvedExpr::Lit(value) => {
-                let ty = Ty::from(&value);
+                let ty = Type::from(&value);
                 (TypedExprKind::Lit(value), ty)
             }
             ResolvedExpr::Ident(sym) => {
@@ -460,24 +501,25 @@ impl<'a> Checker<'a> {
 
                 let ty = match op.node {
                     UnaryOp::Not => {
-                        expr.node.ty.unify(&Ty::Bool, expr.loc)?;
-                        Ty::Bool
+                        expr.node.ty.unify(&Type::Bool, expr.loc, self.symbols)?;
+                        Type::Bool
                     }
                     UnaryOp::Neg => match expr.node.ty.zonk() {
-                        Ty::Int => Ty::Int,
-                        Ty::Float => Ty::Float,
-                        Ty::Var(v) => {
+                        Type::Int => Type::Int,
+                        Type::Float => Type::Float,
+                        Type::Var(v) => {
                             self.ctx
                                 .constraints
                                 .push(Constraint::Numeric(v.clone()).at(op.loc));
-                            Ty::Var(v)
+                            Type::Var(v)
                         }
                         other => {
                             return err!(
                                 ErrorKind::TypeMismatch,
                                 expr.loc,
                                 format!(
-                                    "Incorrect type for `-`, expected Float or Int, found {other}"
+                                    "Incorrect type for `-`, expected Float or Int, found {}",
+                                    other.display(self.symbols)
                                 )
                             );
                         }
@@ -488,94 +530,99 @@ impl<'a> Checker<'a> {
             ResolvedExpr::Binary { left, op, right } => {
                 let left = Box::new(self.infer_expr(*left)?);
                 let right = Box::new(self.infer_expr(*right)?);
-                let left_ty = left.node.ty.zonk();
-                let right_ty = right.node.ty.zonk();
+                let left_type = left.node.ty.zonk();
+                let right_type = right.node.ty.zonk();
 
-                left_ty.unify(&right_ty, expr.loc)?;
-                let left_ty = left_ty.zonk();
+                left_type.unify(&right_type, expr.loc, self.symbols)?;
+                let left_type = left_type.zonk();
 
                 let ty = match op.node {
-                    BinOp::Add => match left_ty {
-                        Ty::Float => Ty::Float,
-                        Ty::Int => Ty::Int,
-                        Ty::Str => Ty::Str,
-                        Ty::Var(v) => {
+                    BinOp::Add => match left_type {
+                        Type::Float => Type::Float,
+                        Type::Int => Type::Int,
+                        Type::Str => Type::Str,
+                        Type::Var(v) => {
                             self.ctx
                                 .constraints
                                 .push(Constraint::Addable(v.clone()).at(op.loc));
-                            Ty::Var(v)
+                            Type::Var(v)
                         }
                         _ => {
                             return err!(
                                 ErrorKind::TypeMismatch,
                                 left.loc,
                                 format!(
-                                    "Incorrect types for `{op}`, expected Float, Int, or Str, found {left_ty}"
+                                    "Incorrect types for `{op}`, expected Float, Int, or Str, found {}",
+                                    left_type.display(self.symbols)
                                 )
                             );
                         }
                     },
-                    BinOp::Sub | BinOp::Mul | BinOp::Div => match left_ty {
-                        Ty::Int => Ty::Int,
-                        Ty::Float => Ty::Float,
-                        Ty::Var(v) => {
+                    BinOp::Sub | BinOp::Mul | BinOp::Div => match left_type {
+                        Type::Int => Type::Int,
+                        Type::Float => Type::Float,
+                        Type::Var(v) => {
                             self.ctx
                                 .constraints
                                 .push(Constraint::Numeric(v.clone()).at(op.loc));
-                            Ty::Var(v)
+                            Type::Var(v)
                         }
                         _ => {
                             return err!(
                                 ErrorKind::TypeMismatch,
                                 left.loc,
                                 format!(
-                                    "Incorrect types for `{op}`, expected Float or Int, found {left_ty}"
+                                    "Incorrect types for `{op}`, expected Float or Int, found {}",
+                                    left_type.display(self.symbols)
                                 )
                             );
                         }
                     },
                     BinOp::Pow | BinOp::Mod => {
-                        match left_ty.unify(&Ty::Int, left.loc) {
+                        match left_type.unify(&Type::Int, left.loc, self.symbols) {
                             Ok(a) => a,
                             Err(e) if e.kind == ErrorKind::TypeMismatch => {
                                 return err!(
                                     ErrorKind::TypeMismatch,
                                     op.loc,
                                     format!(
-                                        "Incorrect types for `{op}`, expected Int, found {left_ty}",
+                                        "Incorrect types for `{op}`, expected Int, found {}",
+                                        left_type.display(self.symbols)
                                     )
                                 );
                             }
                             Err(e) => return Err(e),
                         }
-                        Ty::Int
+                        Type::Int
                     }
-                    BinOp::And | BinOp::Or | BinOp::Xor => match left_ty {
-                        Ty::Bool => Ty::Bool,
-                        Ty::Int => Ty::Int,
+                    BinOp::And | BinOp::Or | BinOp::Xor => match left_type {
+                        Type::Bool => Type::Bool,
+                        Type::Int => Type::Int,
                         _ => {
                             return err!(
                                 ErrorKind::TypeMismatch,
                                 left.loc,
                                 format!(
-                                    "Incorrect types for `{op}`, expected Bool or Int, found {left_ty}"
+                                    "Incorrect types for `{op}`, expected Bool or Int, found {}",
+                                    left_type.display(self.symbols)
                                 )
                             );
                         }
                     },
-                    BinOp::Eq | BinOp::Ne => Ty::Bool,
-                    BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le => match left_ty {
-                        Ty::Float | Ty::Int => Ty::Bool,
-                        Ty::Var(v) => {
+                    BinOp::Eq | BinOp::Ne => Type::Bool,
+                    BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le => match left_type {
+                        Type::Float | Type::Int => Type::Bool,
+                        Type::Var(v) => {
                             self.ctx.constraints.push(Constraint::Numeric(v).at(op.loc));
-                            Ty::Bool
+                            Type::Bool
                         }
                         _ => {
                             return err!(
                                 ErrorKind::TypeMismatch,
                                 left.loc,
                                 format!(
-                                    "Incorrect types for `{op}`, expected Float or Int, found {left_ty}"
+                                    "Incorrect types for `{op}`, expected Float or Int, found {}",
+                                    left_type.display(self.symbols)
                                 )
                             );
                         }
@@ -594,15 +641,16 @@ impl<'a> Checker<'a> {
             ResolvedExpr::Call { function, arg } => {
                 let function = Box::new(self.infer_expr(*function)?);
                 let arg = Box::new(self.infer_expr(*arg)?);
-                let ret_ty = Ty::fresh();
+                let ret_type = Type::fresh();
                 function.node.ty.unify(
-                    &Ty::Arrow {
+                    &Type::Arrow {
                         param: Box::new(arg.node.ty.clone()),
-                        ret: Box::new(ret_ty.clone()),
+                        ret: Box::new(ret_type.clone()),
                     },
                     function.loc,
+                    self.symbols,
                 )?;
-                let ty = ret_ty.zonk();
+                let ty = ret_type.zonk();
                 (TypedExprKind::Call { function, arg }, ty)
             }
             ResolvedExpr::If {
@@ -610,17 +658,20 @@ impl<'a> Checker<'a> {
                 otherwise,
             } => {
                 let otherwise = Box::new(self.infer_expr(*otherwise)?);
-                let result_ty = otherwise.node.ty.clone();
+                let result_type = otherwise.node.ty.clone();
                 let mut typed_branches = Vec::with_capacity(branches.len());
                 for (condition, body) in branches {
                     let condition = self.infer_expr(condition)?;
-                    condition.node.ty.unify(&Ty::Bool, condition.loc)?;
+                    condition
+                        .node
+                        .ty
+                        .unify(&Type::Bool, condition.loc, self.symbols)?;
                     let body = self.infer_expr(body)?;
-                    body.node.ty.unify(&result_ty, body.loc)?;
+                    body.node.ty.unify(&result_type, body.loc, self.symbols)?;
                     typed_branches.push((condition, body));
                 }
 
-                let ty = result_ty.zonk();
+                let ty = result_type.zonk();
                 (
                     TypedExprKind::If {
                         branches: typed_branches,
@@ -632,11 +683,11 @@ impl<'a> Checker<'a> {
             ResolvedExpr::Lambda { pattern, body } => {
                 let parent_env = self.env.clone();
 
-                let param_ty = Ty::fresh();
+                let param_type = Type::fresh();
 
-                self.env = TyEnv::child_of(parent_env.clone());
+                self.env = TypeEnv::child_of(parent_env.clone());
                 let mut bound = HashMap::new();
-                Self::bind_pattern(&pattern, param_ty.clone(), &mut bound)?;
+                Self::bind_pattern(&pattern, param_type.clone(), &mut bound, self.symbols)?;
                 for (name, ty) in bound {
                     self.env.borrow_mut().set_mono(name, ty);
                 }
@@ -644,8 +695,8 @@ impl<'a> Checker<'a> {
                 let body = Box::new(self.infer_expr(*body)?);
                 self.env = parent_env;
 
-                let ty = Ty::Arrow {
-                    param: Box::new(param_ty.zonk()),
+                let ty = Type::Arrow {
+                    param: Box::new(param_type.zonk()),
                     ret: Box::new(body.node.ty.clone()),
                 };
 
@@ -658,19 +709,19 @@ impl<'a> Checker<'a> {
                         TypedExprKind::List {
                             elements: Vec::new(),
                         },
-                        Ty::List {
-                            elements: Box::new(Ty::fresh()),
+                        Type::List {
+                            elements: Box::new(Type::fresh()),
                         },
                     ),
                     Some(first) => {
                         let first = self.infer_expr(first)?;
-                        let first_ty = first.node.ty.zonk();
+                        let first_type = first.node.ty.zonk();
 
                         let rest = elements
                             .map(|e| {
                                 let e = self.infer_expr(e)?;
-                                let e_ty = e.node.ty.zonk();
-                                first_ty.unify(&e_ty, expr.loc)?;
+                                let e_type = e.node.ty.zonk();
+                                first_type.unify(&e_type, expr.loc, self.symbols)?;
                                 Ok(e)
                             })
                             .collect::<Result<Vec<_>>>()?;
@@ -679,16 +730,124 @@ impl<'a> Checker<'a> {
                             TypedExprKind::List {
                                 elements: std::iter::once(first).chain(rest).collect(),
                             },
-                            Ty::List {
-                                elements: Box::new(first_ty),
+                            Type::List {
+                                elements: Box::new(first_type),
                             },
                         )
                     }
                 }
             }
+            ResolvedExpr::StructLit { owner, fields } => {
+                let declared = match self.type_defs.get(&owner) {
+                    Some(TypeDef::Struct { fields }) => fields.clone(),
+                    _ => {
+                        return err!(
+                            ErrorKind::UnsupportedExpr,
+                            expr.loc,
+                            format!("`{}` is not a struct", self.symbols[owner].node)
+                        );
+                    }
+                };
+
+                let mut provided: HashMap<String, Located<ResolvedExpr>> =
+                    HashMap::with_capacity(fields.len());
+                for (name, value) in fields {
+                    if !declared
+                        .iter()
+                        .any(|(field, _)| self.symbols[*field].node == name.node)
+                    {
+                        return err!(
+                            ErrorKind::InvalidIdentifier,
+                            name.loc,
+                            format!(
+                                "Struct `{}` has no field `{}`",
+                                self.symbols[owner].node, name.node
+                            )
+                        );
+                    }
+                    if provided.insert(name.node.clone(), value).is_some() {
+                        return err!(
+                            ErrorKind::DuplicateName,
+                            name.loc,
+                            format!("Field `{}` is specified more than once", name.node)
+                        );
+                    }
+                }
+
+                let mut typed = Vec::with_capacity(declared.len());
+                for (field, field_type) in &declared {
+                    let field_name = self.symbols[*field].node.clone();
+                    let Some(value) = provided.remove(&field_name) else {
+                        return err!(
+                            ErrorKind::InvalidArguments,
+                            expr.loc,
+                            format!(
+                                "Missing field `{field_name}` in `{}`",
+                                self.symbols[owner].node
+                            )
+                        );
+                    };
+                    let value = self.infer_expr(value)?;
+                    value.node.ty.unify(field_type, value.loc, self.symbols)?;
+                    typed.push(value);
+                }
+
+                (
+                    TypedExprKind::StructLit { fields: typed },
+                    Type::Named(owner),
+                )
+            }
+            ResolvedExpr::Ctor { owner, tag, .. } => {
+                (TypedExprKind::Ctor { tag }, Type::Named(owner))
+            }
+            ResolvedExpr::Field { object, field } => {
+                let object = Box::new(self.infer_expr(*object)?);
+                let owner = match object.node.ty.zonk() {
+                    Type::Named(owner) => owner,
+                    other => {
+                        return err!(
+                            ErrorKind::TypeMismatch,
+                            object.loc,
+                            format!(
+                                "Cannot access field `{}` on a value of type {}",
+                                field.node,
+                                other.display(self.symbols)
+                            )
+                        );
+                    }
+                };
+                let declared = match self.type_defs.get(&owner) {
+                    Some(TypeDef::Struct { fields }) => fields.clone(),
+                    _ => {
+                        return err!(
+                            ErrorKind::UnsupportedExpr,
+                            field.loc,
+                            format!(
+                                "Cannot access field `{}` on enum `{}`",
+                                field.node, self.symbols[owner].node
+                            )
+                        );
+                    }
+                };
+                let Some((index, field_type)) =
+                    declared.iter().enumerate().find_map(|(index, (sym, ty))| {
+                        (self.symbols[*sym].node == field.node).then(|| (index, ty.clone()))
+                    })
+                else {
+                    return err!(
+                        ErrorKind::InvalidIdentifier,
+                        field.loc,
+                        format!(
+                            "Struct `{}` has no field `{}`",
+                            self.symbols[owner].node, field.node
+                        )
+                    );
+                };
+                (TypedExprKind::Field { object, index }, field_type)
+            }
             ResolvedExpr::Block { stmts, result } => {
                 let parent_env = self.env.clone();
-                self.env = TyEnv::child_of(parent_env.clone());
+                self.env = TypeEnv::child_of(parent_env.clone());
                 let stmts = self.infer_block(stmts)?;
                 let result = Box::new(self.infer_expr(*result)?);
                 self.env = parent_env;
@@ -732,15 +891,15 @@ impl<'a> Checker<'a> {
                     .borrow()
                     .get(sym)
                     .unwrap_or_ice_with(loc, || format!("`{sym:?}` was not hoisted"));
-                let self_ty = self.instantiate(&hoisted);
+                let self_type = self.instantiate(&hoisted);
 
-                let mut ret_ty = self_ty.clone();
-                let mut param_tys = Vec::with_capacity(arity);
+                let mut ret_type = self_type.clone();
+                let mut param_types = Vec::with_capacity(arity);
                 for _ in 0..arity {
-                    match ret_ty {
-                        Ty::Arrow { param, ret } => {
-                            param_tys.push(*param);
-                            ret_ty = *ret;
+                    match ret_type {
+                        Type::Arrow { param, ret } => {
+                            param_types.push(*param);
+                            ret_type = *ret;
                         }
                         _ => {
                             return err!(
@@ -753,30 +912,30 @@ impl<'a> Checker<'a> {
                 }
 
                 let parent_env = self.env.clone();
-                self.env = TyEnv::child_of(parent_env.clone());
+                self.env = TypeEnv::child_of(parent_env.clone());
 
                 let mut typed_clauses = Vec::with_capacity(clauses.len());
                 for clause in clauses {
                     let ResolvedClause { patterns, body } = clause;
                     let fn_env = self.env.clone();
-                    self.env = TyEnv::child_of(fn_env.clone());
-                    for (pat, param_ty) in patterns.iter().zip(&param_tys) {
+                    self.env = TypeEnv::child_of(fn_env.clone());
+                    for (pat, param_type) in patterns.iter().zip(&param_types) {
                         let mut bound = HashMap::new();
-                        Self::bind_pattern(pat, param_ty.clone(), &mut bound)?;
+                        Self::bind_pattern(pat, param_type.clone(), &mut bound, self.symbols)?;
                         for (name, ty) in bound {
                             self.env.borrow_mut().set_mono(name, ty);
                         }
                     }
 
                     let body = self.infer_expr(body)?;
-                    body.node.ty.unify(&ret_ty, body.loc)?;
+                    body.node.ty.unify(&ret_type, body.loc, self.symbols)?;
 
                     self.env = fn_env;
                     typed_clauses.push(TypedClause { patterns, body });
                 }
 
-                Self::check_exhaustiveness(&typed_clauses, &param_tys, loc)?;
-                let ty = self_ty.zonk();
+                self.check_exhaustiveness(&typed_clauses, &param_types, loc)?;
+                let ty = self_type.zonk();
                 self.forbid_unit_return(&ty, loc)?;
 
                 self.env = parent_env;
@@ -796,13 +955,14 @@ impl<'a> Checker<'a> {
             ResolvedStmt::Impure(stmts) => {
                 let parent_env = self.env.clone();
                 let was_pure = self.ctx.pure;
-                self.env = TyEnv::child_of(parent_env.clone());
+                self.env = TypeEnv::child_of(parent_env.clone());
                 self.ctx.pure = false;
                 let stmts_result = self.infer_block(stmts);
                 self.env = parent_env;
                 self.ctx.pure = was_pure;
                 TypedStmt::Block(stmts_result?)
             }
+            ResolvedStmt::Enum { .. } | ResolvedStmt::Struct { .. } => return Ok(None),
         }
         .at(loc);
         Ok(Some(typed))
@@ -823,7 +983,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Verifies that actions are only used inside impure environments and erases the `Action` marker.
-    fn verify_purity(&self, ty: Ty, name: &str, loc: Loc) -> Result<Ty> {
+    fn verify_purity(&self, ty: Type, name: &str, loc: Loc) -> Result<Type> {
         if !ty.contains_action() {
             return Ok(ty);
         }
@@ -842,17 +1002,17 @@ impl<'a> Checker<'a> {
     /// Pure functions are not allowed to return `Unit`.
     ///
     /// A `Unit` return means no output, but pure functions must always output something.
-    fn forbid_unit_return(&self, ty: &Ty, loc: Loc) -> Result<()> {
+    fn forbid_unit_return(&self, ty: &Type, loc: Loc) -> Result<()> {
         if !self.ctx.pure {
             return Ok(());
         }
 
         let mut ret = ty.clone();
-        while let Ty::Arrow { ret: inner, .. } = ret.chase() {
+        while let Type::Arrow { ret: inner, .. } = ret.chase() {
             ret = *inner;
         }
 
-        if ret.chase() == Ty::Unit {
+        if ret.chase() == Type::Unit {
             return err!(
                 ErrorKind::UnitReturn,
                 loc,

@@ -113,6 +113,19 @@ fn write_expr(
             }
             write!(f, "]")?;
         }
+        MonoExprKind::StructLit { fields } => {
+            write!(f, "{} {{", expr.ty)?;
+            for (i, field) in fields.iter().enumerate() {
+                write!(f, "{}", if i == 0 { " " } else { ", " })?;
+                write_expr(f, syms, &field.node, depth, 0)?;
+            }
+            write!(f, " }}")?;
+        }
+        MonoExprKind::Ctor { tag } => write!(f, "ctor#{tag}")?,
+        MonoExprKind::Field { object, index } => {
+            write_expr(f, syms, &object.node, depth, 1)?;
+            write!(f, ".#{index}")?;
+        }
         MonoExprKind::Block { stmts, result } => {
             writeln!(f, "{{")?;
             for stmt in stmts {
@@ -184,6 +197,10 @@ fn write_expr(
         }
         MonoExprKind::Tail(inner) => {
             write!(f, "tail ")?;
+            write_expr(f, syms, &inner.node, depth, 1)?;
+        }
+        MonoExprKind::IsTag { expr: inner, tag } => {
+            write!(f, "istag#{tag} ")?;
             write_expr(f, syms, &inner.node, depth, 1)?;
         }
         MonoExprKind::Lambda { body, .. } => {

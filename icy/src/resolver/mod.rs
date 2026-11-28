@@ -13,14 +13,14 @@ pub use resolved_clause::ResolvedClause;
 pub use resolved_expr::ResolvedExpr;
 pub use resolved_stmt::{ResolvedFunction, ResolvedStmt};
 pub use signature::Signature;
-pub use symbol::Symbol;
+pub use symbol::{BuiltinType, Symbol};
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     err,
     intrinsics::Intrinsic,
-    model::{Loc, Located, LocatedExt as _, Pat},
-    parser::{Clause, UnresolvedExpr, UnresolvedPat, UnresolvedStmt},
+    model::{Loc, Located, LocatedExt as _, Pat, Type, TypeVar},
+    parser::{Clause, SourceExpr, SourcePat, SourceSignature, SourceStmt, SourceType},
     resolver::{
         ids::ScopeId,
         scope::{Scope, ScopeKind},
@@ -36,6 +36,8 @@ pub struct Resolved {
     pub builtins: HashMap<&'static str, SymbolId>,
 }
 
+pub type Symbols = IndexVec<SymbolId, Located<String>>;
+
 impl Resolved {
     pub fn intrinsics(&self) -> HashMap<Intrinsic, SymbolId> {
         Intrinsic::ALL
@@ -50,7 +52,7 @@ impl Resolved {
 }
 
 pub fn resolve(
-    stmts: Vec<Located<UnresolvedStmt>>,
+    stmts: Vec<Located<SourceStmt>>,
     names: &mut IndexVec<SymbolId, Located<String>>,
 ) -> Result<Resolved> {
     let mut scopes: IndexVec<ScopeId, Scope> = IndexVec::new();
@@ -69,6 +71,14 @@ pub fn resolve(
             (name, sym)
         })
         .collect();
+    for builtin in BuiltinType::ALL {
+        resolver.insert(
+            builtin.name().to_string(),
+            Symbol::BuiltinType(builtin),
+            Loc::zero(),
+            true,
+        );
+    }
     let ast = resolver.resolve_stmts(stmts)?;
 
     let private = resolver.scopes[root]
@@ -88,6 +98,7 @@ pub fn resolve(
 struct SymbolInfo {
     kind: Symbol,
     public: bool,
+    members: HashMap<String, SymbolId>,
 }
 
 struct Resolver<'n> {
@@ -100,7 +111,7 @@ struct Resolver<'n> {
 impl Resolver<'_> {
     fn resolve_stmts(
         &mut self,
-        stmts: Vec<Located<UnresolvedStmt>>,
+        stmts: Vec<Located<SourceStmt>>,
     ) -> Result<Vec<Located<ResolvedStmt>>> {
         let mut declared = self.hoist(&stmts)?;
         Ok(stmts
@@ -114,20 +125,22 @@ impl Resolver<'_> {
 
     fn resolve_stmt(
         &mut self,
-        stmt: Located<UnresolvedStmt>,
-        declared: &mut HashMap<String, Located<Signature>>,
+        stmt: Located<SourceStmt>,
+        declared: &mut HashMap<String, Located<SourceSignature>>,
     ) -> Result<Option<Located<ResolvedStmt>>> {
         let loc = stmt.loc;
         let lowered = match stmt.node {
-            UnresolvedStmt::Use { .. } | UnresolvedStmt::FunctionDeclaration { .. } => {
+            SourceStmt::Use { .. } | SourceStmt::FunctionDeclaration { .. } => {
                 return Ok(None);
             }
-
-            UnresolvedStmt::FunctionDefinition { name, clauses } => {
+            SourceStmt::FunctionDefinition { name, clauses } => {
                 let sym = self.scopes[self.current]
                     .get(&name.node)
                     .unwrap_or_ice(name.loc, "function was not hoisted correctly");
                 let declared = declared.remove(&name.node);
+                let declared = declared
+                    .map(|sig| self.resolve_signature(sig))
+                    .transpose()?;
                 let clauses = clauses
                     .into_iter()
                     .map(|c| self.resolve_clause(c))
@@ -139,12 +152,51 @@ impl Resolver<'_> {
                     clauses,
                 })
             }
+            SourceStmt::Expr(expr) => ResolvedStmt::Expr(self.resolve_expr(expr.at(loc))?.node),
+            SourceStmt::Impure(inner) => {
+                ResolvedStmt::Impure(self.with_scope(ScopeKind::Block, |r| r.resolve_stmts(inner))?)
+            }
+            SourceStmt::Enum {
+                name,
+                variants: items,
+            } => {
+                let sym = self.scopes[self.current]
+                    .get(&name.node)
+                    .unwrap_or_ice(name.loc, "enum was not hoisted correctly");
+                let items = items
+                    .into_iter()
+                    .map(|item| self.lookup_member(sym, &item))
+                    .collect::<Result<Vec<_>>>()?;
 
-            UnresolvedStmt::Expr(expr) => ResolvedStmt::Expr(self.resolve_expr(expr.at(loc))?.node),
+                ResolvedStmt::Enum { name: sym, items }
+            }
+            SourceStmt::Struct { name, fields } => {
+                let sym = self.scopes[self.current]
+                    .get(&name.node)
+                    .unwrap_or_ice(name.loc, "struct was not hoisted correctly");
+                let mut vars = HashMap::new();
+                let mut resolved_fields = Vec::with_capacity(fields.len());
+                for (field, ty) in fields {
+                    if matches!(&ty.node, SourceType::Var(_)) {
+                        return err!(
+                            ErrorKind::UnsupportedExpr,
+                            ty.loc,
+                            format!(
+                                "Generic struct fields are not supported yet (`{}` is a type variable)",
+                                field.node
+                            )
+                        );
+                    }
+                    let field = self.lookup_member(sym, &field)?;
+                    let type_loc = ty.loc;
+                    let ty = self.resolve_type(ty, &mut vars)?.at(type_loc);
+                    resolved_fields.push((field, ty));
+                }
 
-            UnresolvedStmt::Impure(inner) => {
-                let lowered = self.with_scope(ScopeKind::Block, |r| r.resolve_stmts(inner))?;
-                ResolvedStmt::Impure(lowered)
+                ResolvedStmt::Struct {
+                    name: sym,
+                    fields: resolved_fields,
+                }
             }
         }
         .at(loc);
@@ -152,28 +204,42 @@ impl Resolver<'_> {
         Ok(Some(lowered))
     }
 
-    fn resolve_expr(&mut self, expr: Located<UnresolvedExpr>) -> Result<Located<ResolvedExpr>> {
+    fn resolve_expr(&mut self, expr: Located<SourceExpr>) -> Result<Located<ResolvedExpr>> {
         let loc = expr.loc;
         Ok(match expr.node {
-            UnresolvedExpr::Lit(value) => ResolvedExpr::Lit(value),
-            UnresolvedExpr::Ident(name) => {
-                let sym = self.lookup(&name.at(loc))?;
-                ResolvedExpr::Ident(sym)
+            SourceExpr::Lit(value) => ResolvedExpr::Lit(value),
+            SourceExpr::Ident(name) => {
+                let name = name.at(loc);
+                let sym = self.lookup(&name)?;
+                match self.info[&sym].kind {
+                    Symbol::Function | Symbol::Param => ResolvedExpr::Ident(sym),
+                    ref other => {
+                        return err!(
+                            ErrorKind::UnsupportedExpr,
+                            loc,
+                            format!(
+                                "Expected `{}` to be a value, found {}",
+                                name.node,
+                                other.describe()
+                            )
+                        );
+                    }
+                }
             }
-            UnresolvedExpr::Unary { op, expr } => ResolvedExpr::Unary {
+            SourceExpr::Unary { op, expr } => ResolvedExpr::Unary {
                 op,
                 expr: Box::new(self.resolve_expr(*expr)?),
             },
-            UnresolvedExpr::Binary { left, op, right } => ResolvedExpr::Binary {
+            SourceExpr::Binary { left, op, right } => ResolvedExpr::Binary {
                 left: Box::new(self.resolve_expr(*left)?),
                 op,
                 right: Box::new(self.resolve_expr(*right)?),
             },
-            UnresolvedExpr::Call { function, arg } => ResolvedExpr::Call {
+            SourceExpr::Call { function, arg } => ResolvedExpr::Call {
                 function: Box::new(self.resolve_expr(*function)?),
                 arg: Box::new(self.resolve_expr(*arg)?),
             },
-            UnresolvedExpr::If {
+            SourceExpr::If {
                 branches,
                 otherwise,
             } => ResolvedExpr::If {
@@ -183,40 +249,57 @@ impl Resolver<'_> {
                     .collect::<Result<Vec<_>>>()?,
                 otherwise: Box::new(self.resolve_expr(*otherwise)?),
             },
-            UnresolvedExpr::Lambda { pattern, body } => {
-                self.with_scope(ScopeKind::Lambda, |r| {
-                    let pattern = r.resolve_pattern(pattern)?;
-                    let body = Box::new(r.resolve_expr(*body)?);
+            SourceExpr::Lambda { pattern, body } => self.with_scope(ScopeKind::Lambda, |r| {
+                let pattern = r.resolve_pattern(pattern)?;
+                let body = Box::new(r.resolve_expr(*body)?);
 
-                    Ok(ResolvedExpr::Lambda { pattern, body })
-                })?
-            }
-            UnresolvedExpr::List { elements } => ResolvedExpr::List {
+                Ok(ResolvedExpr::Lambda { pattern, body })
+            })?,
+            SourceExpr::List { elements } => ResolvedExpr::List {
                 elements: elements
                     .into_iter()
                     .map(|e| self.resolve_expr(e))
                     .collect::<Result<Vec<_>>>()?,
             },
-            UnresolvedExpr::Block { stmts, result } => self.with_scope(ScopeKind::Block, |r| {
+            SourceExpr::StructLit { name, fields } => {
+                let owner = self.lookup(&name)?;
+                if !matches!(self.info[&owner].kind, Symbol::Struct) {
+                    return err!(
+                        ErrorKind::UnsupportedExpr,
+                        name.loc,
+                        format!(
+                            "Expected `{}` to be a struct, found {}",
+                            name.node,
+                            self.info[&owner].kind.describe()
+                        )
+                    );
+                }
+                let fields = fields
+                    .into_iter()
+                    .map(|(field, value)| Ok((field, self.resolve_expr(value)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                ResolvedExpr::StructLit { owner, fields }
+            }
+            SourceExpr::Block { stmts, result } => self.with_scope(ScopeKind::Block, |r| {
                 let stmts = r.resolve_stmts(stmts)?;
                 let result = Box::new(r.resolve_expr(*result)?);
                 Ok(ResolvedExpr::Block { stmts, result })
             })?,
-            UnresolvedExpr::Path { segments, item } => self.resolve_path(&segments, item, loc)?,
+            SourceExpr::Path { segments, item } => self.resolve_path(&segments, item, loc)?,
         }
         .at(loc))
     }
 
     fn hoist(
         &mut self,
-        stmts: &[Located<UnresolvedStmt>],
-    ) -> Result<HashMap<String, Located<Signature>>> {
+        stmts: &[Located<SourceStmt>],
+    ) -> Result<HashMap<String, Located<SourceSignature>>> {
         let at_root = self.scopes[self.current].kind == ScopeKind::Module;
-        let mut declared: HashMap<String, Located<Signature>> = HashMap::new();
+        let mut declared: HashMap<String, Located<SourceSignature>> = HashMap::new();
 
         for stmt in stmts {
             match &stmt.node {
-                UnresolvedStmt::Use { path, name, public } => {
+                SourceStmt::Use { path, name, public } => {
                     if *public && !at_root {
                         return err!(
                             ErrorKind::StrayVisibilityModifier,
@@ -232,7 +315,7 @@ impl Resolver<'_> {
                         *public,
                     )?;
                 }
-                UnresolvedStmt::FunctionDefinition { name, clauses } => {
+                SourceStmt::FunctionDefinition { name, clauses } => {
                     let arity = clauses.first().map_or(0, |c| c.patterns.len());
                     if clauses.iter().any(|c| c.patterns.len() != arity) {
                         return err!(
@@ -243,7 +326,7 @@ impl Resolver<'_> {
                     }
                     self.define(name, Symbol::Function, at_root)?;
                 }
-                UnresolvedStmt::FunctionDeclaration { name, signature } => {
+                SourceStmt::FunctionDeclaration { name, signature } => {
                     if declared.contains_key(&name.node) {
                         return err!(
                             ErrorKind::DuplicateName,
@@ -253,7 +336,21 @@ impl Resolver<'_> {
                     }
                     declared.insert(name.node.clone(), signature.clone().at(name.loc));
                 }
-                UnresolvedStmt::Expr(_) | UnresolvedStmt::Impure(_) => {}
+                SourceStmt::Enum { name, variants } => {
+                    let owner = self.define(name, Symbol::Enum, at_root)?;
+                    for (tag, variant) in variants.iter().enumerate() {
+                        let tag = u32::try_from(tag)
+                            .unwrap_or_ice(name.loc, "enum has more variants than fit in u32");
+                        self.define_member(owner, variant, Symbol::Variant { tag })?;
+                    }
+                }
+                SourceStmt::Struct { name, fields } => {
+                    let owner = self.define(name, Symbol::Struct, at_root)?;
+                    for (field, _) in fields {
+                        self.define_member(owner, field, Symbol::Field)?;
+                    }
+                }
+                SourceStmt::Expr(_) | SourceStmt::Impure(_) => {}
             }
         }
 
@@ -292,29 +389,139 @@ impl Resolver<'_> {
     ) -> Result<ResolvedExpr> {
         let (head, rest) = segments
             .split_first()
-            .unwrap_or_ice(loc, "Module path has no segments before item");
+            .unwrap_or_ice(loc, "Path has no segments before item");
 
         let sym = self.lookup(head)?;
-        let module = match &self.info[&sym].kind {
-            Symbol::Module { path } => path.clone(),
-            other => {
-                return err!(
-                    ErrorKind::UnsupportedExpr,
-                    head.loc,
-                    format!(
-                        "Expected `{}` to be a module, found {}",
-                        head.node,
-                        other.describe()
-                    )
-                );
+        match &self.info[&sym].kind {
+            Symbol::Module { path } => {
+                if !rest.is_empty() {
+                    unimplemented!("Nested module paths are unsupported");
+                }
+                Ok(ResolvedExpr::Path {
+                    module: path.clone(),
+                    item,
+                })
             }
+            Symbol::Enum => {
+                if !rest.is_empty() {
+                    return err!(
+                        ErrorKind::UnsupportedExpr,
+                        rest[0].loc,
+                        "Nested enum paths are not supported"
+                    );
+                }
+                let variant = self.lookup_member(sym, &item)?;
+                Ok(ResolvedExpr::Ctor {
+                    owner: sym,
+                    variant,
+                    tag: self.variant_tag(variant),
+                })
+            }
+            Symbol::Param | Symbol::Function => {
+                let mut object = ResolvedExpr::Ident(sym).at(head.loc);
+                for field in rest {
+                    let field_loc = field.loc;
+                    object = ResolvedExpr::Field {
+                        object: Box::new(object),
+                        field: field.clone(),
+                    }
+                    .at(head.loc.merge(field_loc));
+                }
+                Ok(ResolvedExpr::Field {
+                    object: Box::new(object),
+                    field: item,
+                })
+            }
+            other => err!(
+                ErrorKind::UnsupportedExpr,
+                head.loc,
+                format!(
+                    "Expected `{}` to be a value, module, or enum, found {}",
+                    head.node,
+                    other.describe()
+                )
+            ),
+        }
+    }
+
+    fn variant_tag(&self, variant: SymbolId) -> u32 {
+        match &self.info[&variant].kind {
+            Symbol::Variant { tag } => *tag,
+            _ => unreachable!("enum members are variants"),
+        }
+    }
+
+    fn apply_ids(
+        &self,
+        pat: Located<SourcePat>,
+        ids: &HashMap<String, SymbolId>,
+    ) -> Result<Located<Pat>> {
+        let loc = pat.loc;
+        let node = match pat.node {
+            SourcePat::Any => Pat::Any,
+            SourcePat::EmptyList => Pat::EmptyList,
+            SourcePat::Lit(value) => Pat::Lit(value),
+            SourcePat::Param(name) => Pat::Param(ids[&name]),
+            SourcePat::Ctor { segments, item } => {
+                self.resolve_ctor_pattern(&segments, &item, loc)?
+            }
+            SourcePat::Cons { x, xs } => Pat::Cons {
+                x: Box::new(self.apply_ids(*x, ids)?),
+                xs: Box::new(self.apply_ids(*xs, ids)?),
+            },
+            SourcePat::Group { patterns } => Pat::Group {
+                patterns: patterns
+                    .into_iter()
+                    .map(|p| self.apply_ids(p, ids))
+                    .collect::<Result<Vec<_>>>()?,
+            },
+        };
+        Ok(node.at(loc))
+    }
+
+    fn resolve_ctor_pattern(
+        &self,
+        segments: &[Located<String>],
+        item: &Located<String>,
+        loc: Loc,
+    ) -> Result<Pat> {
+        let Some((head, rest)) = segments.split_first() else {
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                loc,
+                format!(
+                    "Constructor pattern `{}` must be qualified with its enum, e.g. `Color.{}`",
+                    item.node, item.node
+                )
+            );
         };
 
+        let owner = self.lookup(head)?;
+        if !matches!(self.info[&owner].kind, Symbol::Enum) {
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                head.loc,
+                format!(
+                    "Expected `{}` to be an enum, found {}",
+                    head.node,
+                    self.info[&owner].kind.describe()
+                )
+            );
+        }
         if !rest.is_empty() {
-            unimplemented!("Nested module paths are unsupported");
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                rest[0].loc,
+                "Nested enum paths are not supported"
+            );
         }
 
-        Ok(ResolvedExpr::Path { module, item })
+        let variant = self.lookup_member(owner, item)?;
+        Ok(Pat::Ctor {
+            owner,
+            variant,
+            tag: self.variant_tag(variant),
+        })
     }
 
     fn resolve_clause(&mut self, clause: Clause) -> Result<ResolvedClause> {
@@ -325,19 +532,19 @@ impl Resolver<'_> {
         })
     }
 
-    fn resolve_pattern(&mut self, pat: Located<UnresolvedPat>) -> Result<Located<Pat>> {
+    fn resolve_pattern(&mut self, pat: Located<SourcePat>) -> Result<Located<Pat>> {
         let names = collect_binders(&pat)?;
         let ids = self.bind_names(names);
-        apply_ids(pat, &ids)
+        self.apply_ids(pat, &ids)
     }
 
-    fn resolve_patterns(&mut self, pats: Vec<Located<UnresolvedPat>>) -> Result<Vec<Located<Pat>>> {
+    fn resolve_patterns(&mut self, pats: Vec<Located<SourcePat>>) -> Result<Vec<Located<Pat>>> {
         let mut names = Vec::new();
         for pat in &pats {
             names = merge_unique(names, collect_binders(pat)?)?;
         }
         let ids = self.bind_names(names);
-        pats.into_iter().map(|p| apply_ids(p, &ids)).collect()
+        pats.into_iter().map(|p| self.apply_ids(p, &ids)).collect()
     }
 
     fn bind_names(&mut self, names: Vec<Located<String>>) -> HashMap<String, SymbolId> {
@@ -364,12 +571,64 @@ impl Resolver<'_> {
     fn insert(&mut self, name: String, kind: Symbol, loc: Loc, public: bool) -> SymbolId {
         let scope = self.current;
         let id = self.names.push(name.clone().at(loc));
-        self.info.insert(id, SymbolInfo { kind, public });
+        self.info.insert(
+            id,
+            SymbolInfo {
+                kind,
+                public,
+                members: HashMap::new(),
+            },
+        );
         self.scopes[scope].names.insert(name, id);
         id
     }
 
-    fn define(&mut self, name: &Located<String>, kind: Symbol, public: bool) -> Result<()> {
+    fn define_member(
+        &mut self,
+        owner: SymbolId,
+        name: &Located<String>,
+        kind: Symbol,
+    ) -> Result<SymbolId> {
+        if self.info[&owner].members.contains_key(&name.node) {
+            return err!(
+                ErrorKind::DuplicateName,
+                name.loc,
+                format!(
+                    "`{}` is already defined in `{}`",
+                    name.node, self.names[owner].node
+                )
+            );
+        }
+        let public = self.info[&owner].public;
+        let id = self.names.push(name.node.clone().at(name.loc));
+        self.info.insert(
+            id,
+            SymbolInfo {
+                kind,
+                public,
+                members: HashMap::new(),
+            },
+        );
+        self.info
+            .get_mut(&owner)
+            .unwrap_or_ice(name.loc, "member owner was not hoisted correctly")
+            .members
+            .insert(name.node.clone(), id);
+        Ok(id)
+    }
+
+    fn lookup_member(&self, owner: SymbolId, name: &Located<String>) -> Result<SymbolId> {
+        match self.info[&owner].members.get(&name.node).copied() {
+            Some(member) => Ok(member),
+            None => err!(
+                ErrorKind::InvalidIdentifier,
+                name.loc,
+                format!("`{}` has no member `{}`", self.names[owner].node, name.node)
+            ),
+        }
+    }
+
+    fn define(&mut self, name: &Located<String>, kind: Symbol, public: bool) -> Result<SymbolId> {
         if let Some(existing) = self.scopes[self.current].get(&name.node) {
             let hint = match (&self.info[&existing].kind, &kind) {
                 (Symbol::Function, Symbol::Function) => " (clauses of a function must be adjacent)",
@@ -381,8 +640,7 @@ impl Resolver<'_> {
                 format!("`{}` is already defined in this scope{hint}", name.node)
             );
         }
-        self.insert(name.node.clone(), kind, name.loc, public);
-        Ok(())
+        Ok(self.insert(name.node.clone(), kind, name.loc, public))
     }
 
     fn lookup(&self, name: &Located<String>) -> Result<SymbolId> {
@@ -400,37 +658,64 @@ impl Resolver<'_> {
             format!("Unknown identifier `{}`", name.node)
         )
     }
-}
 
-fn apply_ids(pat: Located<UnresolvedPat>, ids: &HashMap<String, SymbolId>) -> Result<Located<Pat>> {
-    let loc = pat.loc;
-    let node = match pat.node {
-        UnresolvedPat::Any => Pat::Any,
-        UnresolvedPat::EmptyList => Pat::EmptyList,
-        UnresolvedPat::Lit(value) => Pat::Lit(value),
-        UnresolvedPat::Param(name) => Pat::Param(ids[&name]),
-        UnresolvedPat::Cons { x, xs } => Pat::Cons {
-            x: Box::new(apply_ids(*x, ids)?),
-            xs: Box::new(apply_ids(*xs, ids)?),
-        },
-        UnresolvedPat::Group { patterns } => Pat::Group {
-            patterns: patterns
-                .into_iter()
-                .map(|p| apply_ids(p, ids))
-                .collect::<Result<Vec<_>>>()?,
-        },
-    };
-    Ok(node.at(loc))
-}
-
-fn collect_binders(pat: &Located<UnresolvedPat>) -> Result<Vec<Located<String>>> {
-    match &pat.node {
-        UnresolvedPat::Any | UnresolvedPat::Lit(_) | UnresolvedPat::EmptyList => Ok(Vec::new()),
-        UnresolvedPat::Param(name) => Ok(vec![name.clone().at(pat.loc)]),
-        UnresolvedPat::Cons { x, xs } => {
-            Ok(merge_unique(collect_binders(x)?, collect_binders(xs)?)?)
+    fn resolve_type(
+        &self,
+        ty: Located<SourceType>,
+        vars: &mut HashMap<String, TypeVar>,
+    ) -> Result<Type> {
+        let loc = ty.loc;
+        match ty.node {
+            SourceType::Named(name) => {
+                let sym = self.lookup(&name)?;
+                match &self.info[&sym].kind {
+                    Symbol::BuiltinType(builtin) => Ok(builtin.to_type()),
+                    Symbol::Enum | Symbol::Struct => Ok(Type::Named(sym)),
+                    other => err!(
+                        ErrorKind::InvalidIdentifier,
+                        loc,
+                        format!(
+                            "Expected a type, found {} `{}`",
+                            other.describe(),
+                            name.node
+                        )
+                    ),
+                }
+            }
+            SourceType::Unit => Ok(Type::Unit),
+            SourceType::Var(name) => {
+                let var = vars.entry(name.node).or_insert_with(TypeVar::fresh);
+                Ok(Type::Var(var.clone()))
+            }
         }
-        UnresolvedPat::Group { patterns } => {
+    }
+
+    fn resolve_signature(&self, sig: Located<SourceSignature>) -> Result<Located<Signature>> {
+        let loc = sig.loc;
+        let mut vars = HashMap::new();
+        let params = sig
+            .node
+            .params
+            .into_iter()
+            .map(|param| {
+                let loc = param.loc;
+                self.resolve_type(param, &mut vars).map(|ty| ty.at(loc))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let ret_loc = sig.node.ret.loc;
+        let ret = self.resolve_type(sig.node.ret, &mut vars)?.at(ret_loc);
+        Ok(Signature { params, ret }.at(loc))
+    }
+}
+
+fn collect_binders(pat: &Located<SourcePat>) -> Result<Vec<Located<String>>> {
+    match &pat.node {
+        SourcePat::Any | SourcePat::Lit(_) | SourcePat::EmptyList | SourcePat::Ctor { .. } => {
+            Ok(Vec::new())
+        }
+        SourcePat::Param(name) => Ok(vec![name.clone().at(pat.loc)]),
+        SourcePat::Cons { x, xs } => Ok(merge_unique(collect_binders(x)?, collect_binders(xs)?)?),
+        SourcePat::Group { patterns } => {
             let mut alts = patterns.iter();
             let Some(first) = alts.next() else {
                 return Ok(Vec::new());

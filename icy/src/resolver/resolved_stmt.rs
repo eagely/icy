@@ -1,5 +1,5 @@
 use crate::{
-    model::Located,
+    model::{Located, Type},
     resolver::{ResolvedClause, ResolvedExpr, Signature, SymbolId},
 };
 
@@ -8,6 +8,14 @@ pub enum ResolvedStmt {
     Function(ResolvedFunction),
     Expr(ResolvedExpr),
     Impure(Vec<Located<Self>>),
+    Enum {
+        name: SymbolId,
+        items: Vec<SymbolId>,
+    },
+    Struct {
+        name: SymbolId,
+        fields: Vec<(SymbolId, Located<Type>)>,
+    },
 }
 
 #[derive(Clone, Debug)]

@@ -1,25 +1,28 @@
 mod clause;
 mod precedence;
 mod print;
-mod unresolved_expr;
-mod unresolved_pat;
-mod unresolved_stmt;
+mod source_expr;
+mod source_pat;
+mod source_signature;
+mod source_stmt;
+mod source_type;
 
 pub use clause::Clause;
 pub use precedence::Precedence;
 pub use print::Pretty;
-pub use unresolved_expr::UnresolvedExpr;
-pub use unresolved_pat::UnresolvedPat;
-pub use unresolved_stmt::UnresolvedStmt;
+pub use source_expr::SourceExpr;
+pub use source_pat::SourcePat;
+pub use source_signature::SourceSignature;
+pub use source_stmt::SourceStmt;
+pub use source_type::SourceType;
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _},
     err,
     lexer::{Token, TokenKind},
-    model::{BinOp, Lit, Loc, Located, LocatedExt as _, Ty, TyVar, UnaryOp},
-    resolver::Signature,
+    model::{BinOp, Lit, Loc, Located, LocatedExt as _, UnaryOp},
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 macro_rules! try_consume {
     ($self:expr, $kind:path) => {
@@ -34,7 +37,7 @@ macro_rules! try_consume {
     };
 }
 
-pub fn parse(tokens: Vec<Located<Token>>) -> Result<Vec<Located<UnresolvedStmt>>> {
+pub fn parse(tokens: Vec<Located<Token>>) -> Result<Vec<Located<SourceStmt>>> {
     let mut parser = Parser::new(tokens);
     parser.parse()
 }
@@ -49,8 +52,8 @@ impl Parser {
         Self { tokens, index: 0 }
     }
 
-    fn parse(&mut self) -> Result<Vec<Located<UnresolvedStmt>>> {
-        let mut stmts: Vec<Located<UnresolvedStmt>> = vec![];
+    fn parse(&mut self) -> Result<Vec<Located<SourceStmt>>> {
+        let mut stmts: Vec<Located<SourceStmt>> = vec![];
 
         while !self.is_eof() {
             let stmt = self.parse_stmt()?;
@@ -60,12 +63,12 @@ impl Parser {
     }
 
     fn merge_function_clause(
-        stmts: &mut Vec<Located<UnresolvedStmt>>,
-        stmt: Located<UnresolvedStmt>,
+        stmts: &mut Vec<Located<SourceStmt>>,
+        stmt: Located<SourceStmt>,
     ) -> Result<()> {
-        if let UnresolvedStmt::FunctionDefinition { name, clauses } = stmt.node {
+        if let SourceStmt::FunctionDefinition { name, clauses } = stmt.node {
             if let Some(last) = stmts.last_mut()
-                && let UnresolvedStmt::FunctionDefinition {
+                && let SourceStmt::FunctionDefinition {
                     name: last_name,
                     clauses: last_clauses,
                 } = &mut last.node
@@ -85,7 +88,7 @@ impl Parser {
                 last.loc = last.loc.merge(stmt.loc);
                 return Ok(());
             }
-            stmts.push(UnresolvedStmt::FunctionDefinition { name, clauses }.at(stmt.loc));
+            stmts.push(SourceStmt::FunctionDefinition { name, clauses }.at(stmt.loc));
         } else {
             stmts.push(stmt);
         }
@@ -166,7 +169,7 @@ impl Parser {
     }
 
     fn looks_like_definition(&mut self) -> bool {
-        if !self.current_is(TokenKind::Ident) {
+        if !self.current_is(TokenKind::LowerIdent) {
             return false;
         }
 
@@ -181,13 +184,13 @@ impl Parser {
         self.lookahead_patterns(TokenKind::RightArrow)
     }
 
-    fn parse_stmt(&mut self) -> Result<Located<UnresolvedStmt>> {
+    fn parse_stmt(&mut self) -> Result<Located<SourceStmt>> {
         let stmt = self.parse_use()?;
         self.consume_semicolon()?;
         Ok(stmt)
     }
 
-    fn parse_use(&mut self) -> Result<Located<UnresolvedStmt>> {
+    fn parse_use(&mut self) -> Result<Located<SourceStmt>> {
         if !self.current_is(TokenKind::Use) && !self.current_is(TokenKind::Pub) {
             return self.parse_impure();
         }
@@ -209,7 +212,7 @@ impl Parser {
         self.advance();
 
         let mut path = PathBuf::from(".");
-        let first = self.current_or_eof()?.try_ident()?;
+        let first = self.current_or_eof()?.try_lower_ident()?;
         let mut name = first;
         path.push(&name.node);
         self.advance();
@@ -217,7 +220,7 @@ impl Parser {
         while self.current_is(TokenKind::Dot) {
             self.advance();
             let next = self.current_or_eof()?;
-            name = next.try_ident()?;
+            name = next.try_lower_ident()?;
             path.push(&name.node);
             self.advance();
         }
@@ -225,7 +228,7 @@ impl Parser {
         path.set_extension("icy");
         let loc = loc.merge(name.loc);
 
-        Ok(UnresolvedStmt::Use {
+        Ok(SourceStmt::Use {
             path: Located { node: path, loc },
             name,
             public,
@@ -233,9 +236,9 @@ impl Parser {
         .at(loc))
     }
 
-    fn parse_impure(&mut self) -> Result<Located<UnresolvedStmt>> {
+    fn parse_impure(&mut self) -> Result<Located<SourceStmt>> {
         if !self.current_is(TokenKind::Impure) {
-            return self.parse_declaration();
+            return self.parse_enum();
         }
 
         let loc = self.current_loc()?;
@@ -249,12 +252,13 @@ impl Parser {
             Self::merge_function_clause(&mut stmts, self.parse_stmt()?)?;
         }
 
+        let loc = loc.merge(self.current_loc()?);
         self.advance();
 
-        Ok(UnresolvedStmt::Impure(stmts).at(loc))
+        Ok(SourceStmt::Impure(stmts).at(loc))
     }
 
-    fn parse_block(&mut self) -> Result<Located<UnresolvedExpr>> {
+    fn parse_block(&mut self) -> Result<Located<SourceExpr>> {
         let loc = self.current_loc()?;
         try_consume!(self, TokenKind::LeftBrace);
 
@@ -267,73 +271,135 @@ impl Parser {
 
         let result = match stmts.pop() {
             Some(Located {
-                node: UnresolvedStmt::Expr(expr),
+                node: SourceStmt::Expr(expr),
                 loc,
             }) => expr.at(loc),
             Some(other) => {
                 stmts.push(other);
-                UnresolvedExpr::Lit(Lit::Unit).at(end)
+                SourceExpr::Lit(Lit::Unit).at(end)
             }
-            None => UnresolvedExpr::Lit(Lit::Unit).at(end),
+            None => SourceExpr::Lit(Lit::Unit).at(end),
         };
 
-        Ok(UnresolvedExpr::Block {
+        Ok(SourceExpr::Block {
             stmts,
             result: Box::new(result),
         }
         .at(loc.merge(end)))
     }
 
-    fn parse_declaration(&mut self) -> Result<Located<UnresolvedStmt>> {
+    fn parse_enum(&mut self) -> Result<Located<SourceStmt>> {
+        if !self.current_is(TokenKind::Enum) {
+            return self.parse_struct();
+        }
+
+        let loc = self.current_loc()?;
+        self.advance();
+
+        let name = self.current_or_eof()?.try_upper_ident()?;
+        self.advance();
+
+        try_consume!(self, TokenKind::LeftBrace);
+
+        let mut variants = Vec::new();
+
+        while let Some(i) = self.current()
+            && i.node.kind() == TokenKind::UpperIdent
+        {
+            variants.push(i.try_upper_ident()?);
+            self.advance();
+            if self.current_is(TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        let loc = loc.merge(self.current_loc()?);
+        try_consume!(self, TokenKind::RightBrace);
+
+        Ok(SourceStmt::Enum { name, variants }.at(loc))
+    }
+
+    fn parse_struct(&mut self) -> Result<Located<SourceStmt>> {
+        if !self.current_is(TokenKind::Struct) {
+            return self.parse_declaration();
+        }
+
+        let loc = self.current_loc()?;
+        self.advance();
+
+        let name = self.current_or_eof()?.try_upper_ident()?;
+        self.advance();
+        try_consume!(self, TokenKind::LeftBrace);
+        let mut fields = Vec::new();
+
+        while self.current_is(TokenKind::LowerIdent) {
+            let field = self.current_or_eof()?.try_lower_ident()?;
+            self.advance();
+            try_consume!(self, TokenKind::Colon);
+            let ty = self.parse_type()?;
+
+            fields.push((field, ty));
+            if self.current_is(TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        let loc = loc.merge(self.current_loc()?);
+        try_consume!(self, TokenKind::RightBrace);
+
+        Ok(SourceStmt::Struct { name, fields }.at(loc))
+    }
+
+    fn parse_declaration(&mut self) -> Result<Located<SourceStmt>> {
         if !self.next_is(1, TokenKind::Colon) {
             return self.parse_definition();
         }
 
-        let name = self.current_or_eof()?.try_ident()?;
+        let name = self.current_or_eof()?.try_lower_ident()?;
 
         self.advance();
         self.advance();
-
-        let mut vars = HashMap::new();
 
         let mut params = Vec::new();
-        let mut ty = self.parse_ty(&mut vars)?;
+        let mut ty = self.parse_type()?;
         while !self.current_is(TokenKind::Semicolon) && !self.is_eof() {
             params.push(ty);
-            ty = self.parse_ty(&mut vars)?;
+            ty = self.parse_type()?;
         }
         let ret = ty;
 
         let loc = name.loc.merge(ret.loc);
-        Ok(UnresolvedStmt::FunctionDeclaration {
+        Ok(SourceStmt::FunctionDeclaration {
             name,
-            signature: Signature { params, ret },
+            signature: SourceSignature { params, ret },
         }
         .at(loc))
     }
 
-    fn parse_ty(&mut self, vars: &mut HashMap<String, TyVar>) -> Result<Located<Ty>> {
+    fn parse_type(&mut self) -> Result<Located<SourceType>> {
         let token = self.current_or_eof()?;
         let loc = token.loc;
 
         let ty = match token.node {
-            Token::Ident(name) => {
+            Token::LowerIdent(name) => {
                 self.advance();
-                match name.as_str() {
-                    "Bool" => Ty::Bool,
-                    "Float" => Ty::Float,
-                    "Int" => Ty::Int,
-                    "Str" => Ty::Str,
-                    _ => Ty::Var(vars.entry(name).or_insert_with(TyVar::fresh).clone()),
-                }
+                SourceType::Var(name.at(loc))
+            }
+            Token::UpperIdent(name) => {
+                self.advance();
+                SourceType::Named(name.at(loc))
             }
             Token::LeftParenthesis => {
                 self.advance();
                 if self.current_is(TokenKind::RightParenthesis) {
                     self.advance();
-                    Ty::Unit
+                    SourceType::Unit
                 } else {
-                    let inner = self.parse_ty(vars)?;
+                    let inner = self.parse_type()?;
                     try_consume!(self, TokenKind::RightParenthesis);
                     inner.node
                 }
@@ -350,7 +416,7 @@ impl Parser {
         Ok(ty.at(loc))
     }
 
-    fn parse_pattern(&mut self) -> Result<Located<UnresolvedPat>> {
+    fn parse_pattern(&mut self) -> Result<Located<SourcePat>> {
         let first = self.parse_single_pattern()?;
         if !self.current_is(TokenKind::Pipe) {
             return Ok(first);
@@ -362,28 +428,44 @@ impl Parser {
             patterns.push(self.parse_single_pattern()?);
         }
         let loc = loc.merge(patterns.last().unwrap().loc);
-        Ok(UnresolvedPat::Group { patterns }.at(loc))
+        Ok(SourcePat::Group { patterns }.at(loc))
     }
 
-    fn parse_single_pattern(&mut self) -> Result<Located<UnresolvedPat>> {
+    fn parse_single_pattern(&mut self) -> Result<Located<SourcePat>> {
         let c = self.current_or_eof()?;
         match c.node {
             Token::Underscore => {
                 self.advance();
-                Ok(UnresolvedPat::Any.at(c.loc))
+                Ok(SourcePat::Any.at(c.loc))
             }
-            Token::Ident(name) => {
+            Token::LowerIdent(name) => {
                 self.advance();
-                Ok(UnresolvedPat::Param(name).at(c.loc))
+                Ok(SourcePat::Param(name).at(c.loc))
+            }
+            Token::UpperIdent(name) => {
+                self.advance();
+                let loc = c.loc;
+                let mut segments = vec![name.at(loc)];
+                while self.current_is(TokenKind::Dot) {
+                    self.advance();
+                    let next = self.current_or_eof()?.try_ident()?;
+                    self.advance();
+                    segments.push(next);
+                }
+                let item = segments
+                    .pop()
+                    .unwrap_or_ice(loc, "there should always be at least one item in segments");
+                let loc = loc.merge(item.loc);
+                Ok(SourcePat::Ctor { segments, item }.at(loc))
             }
             Token::Lit(value) => {
                 self.advance();
-                Ok(UnresolvedPat::Lit(value).at(c.loc))
+                Ok(SourcePat::Lit(value).at(c.loc))
             }
             Token::LeftBracket if self.next_is(1, TokenKind::RightBracket) => {
                 self.advance();
                 self.advance();
-                Ok(UnresolvedPat::EmptyList.at(c.loc))
+                Ok(SourcePat::EmptyList.at(c.loc))
             }
             Token::LeftParenthesis => {
                 self.advance();
@@ -401,32 +483,32 @@ impl Parser {
 
     fn current_is_cons_pattern(&self) -> bool {
         self.current()
-            .is_some_and(|t| matches!(t.node, Token::Ident(ref name) if name == "cons"))
+            .is_some_and(|t| matches!(t.node, Token::LowerIdent(ref name) if name == "cons"))
             && self
                 .next(1)
                 .is_some_and(|t| t.node.kind().can_start_pattern())
     }
 
-    fn parse_cons_pattern(&mut self) -> Result<Located<UnresolvedPat>> {
+    fn parse_cons_pattern(&mut self) -> Result<Located<SourcePat>> {
         let loc = self.current_loc()?;
         self.advance();
         let x = self.parse_single_pattern()?;
         let xs = self.parse_single_pattern()?;
         let loc = loc.merge(xs.loc);
-        Ok(UnresolvedPat::Cons {
+        Ok(SourcePat::Cons {
             x: Box::new(x),
             xs: Box::new(xs),
         }
         .at(loc))
     }
 
-    fn parse_definition(&mut self) -> Result<Located<UnresolvedStmt>> {
+    fn parse_definition(&mut self) -> Result<Located<SourceStmt>> {
         if !self.looks_like_definition() {
             let expr = self.parse_expr(Precedence::None)?;
-            return Ok(UnresolvedStmt::Expr(expr.node).at(expr.loc));
+            return Ok(SourceStmt::Expr(expr.node).at(expr.loc));
         }
 
-        let name = self.current_or_eof()?.try_ident()?;
+        let name = self.current_or_eof()?.try_lower_ident()?;
 
         self.advance();
 
@@ -441,14 +523,14 @@ impl Parser {
         let body = self.parse_expr(Precedence::None)?;
         let loc = loc.merge(body.loc);
 
-        Ok(UnresolvedStmt::FunctionDefinition {
+        Ok(SourceStmt::FunctionDefinition {
             name,
             clauses: vec![Clause { patterns, body }],
         }
         .at(loc))
     }
 
-    fn parse_lambda(&mut self) -> Result<Located<UnresolvedExpr>> {
+    fn parse_lambda(&mut self) -> Result<Located<SourceExpr>> {
         let mut patterns = vec![];
 
         while self.current_or_eof()?.node.kind().can_start_pattern() {
@@ -462,7 +544,7 @@ impl Parser {
         let mut curried = body;
         for pattern in patterns.into_iter().rev() {
             let loc = pattern.loc.merge(curried.loc);
-            curried = UnresolvedExpr::Lambda {
+            curried = SourceExpr::Lambda {
                 pattern,
                 body: Box::new(curried),
             }
@@ -471,7 +553,7 @@ impl Parser {
         Ok(curried)
     }
 
-    fn parse_path(&mut self, first: Located<String>) -> Result<Located<UnresolvedExpr>> {
+    fn parse_path(&mut self, first: Located<String>) -> Result<Located<SourceExpr>> {
         let loc = first.loc;
         let mut segments = vec![first];
 
@@ -487,10 +569,35 @@ impl Parser {
             .unwrap_or_ice(loc, "there should always be at least one item in segments");
         let loc = loc.merge(item.loc);
 
-        Ok(UnresolvedExpr::Path { segments, item }.at(loc))
+        Ok(SourceExpr::Path { segments, item }.at(loc))
     }
 
-    fn parse_expr(&mut self, precedence: Precedence) -> Result<Located<UnresolvedExpr>> {
+    fn parse_struct_lit(&mut self, name: Located<String>) -> Result<Located<SourceExpr>> {
+        let loc = name.loc;
+        try_consume!(self, TokenKind::LeftBrace);
+
+        let mut fields = Vec::new();
+        while !self.current_is(TokenKind::RightBrace) {
+            let field = self.current_or_eof()?.try_lower_ident()?;
+            self.advance();
+            try_consume!(self, TokenKind::Colon);
+            let value = self.parse_expr(Precedence::None)?;
+            fields.push((field, value));
+
+            if self.current_is(TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        let loc = loc.merge(self.current_loc()?);
+        try_consume!(self, TokenKind::RightBrace);
+
+        Ok(SourceExpr::StructLit { name, fields }.at(loc))
+    }
+
+    fn parse_expr(&mut self, precedence: Precedence) -> Result<Located<SourceExpr>> {
         let mut left = self.parse_prefix()?;
 
         while !self.is_end_of_expr() {
@@ -502,7 +609,7 @@ impl Parser {
             {
                 let arg = Box::new(self.parse_prefix()?);
                 let loc = left.loc.merge(arg.loc);
-                left = UnresolvedExpr::Call {
+                left = SourceExpr::Call {
                     function: Box::new(left),
                     arg,
                 }
@@ -522,7 +629,7 @@ impl Parser {
         Ok(left)
     }
 
-    fn parse_prefix(&mut self) -> Result<Located<UnresolvedExpr>> {
+    fn parse_prefix(&mut self) -> Result<Located<SourceExpr>> {
         let token = self.current_or_eof()?;
 
         if token.node.kind().can_start_pattern() && self.looks_like_lambda() {
@@ -534,7 +641,7 @@ impl Parser {
                 self.advance();
                 let right = self.parse_expr(Precedence::Prefix)?;
                 let loc = token.loc.merge(right.loc);
-                Ok(UnresolvedExpr::Unary {
+                Ok(SourceExpr::Unary {
                     op: UnaryOp::Not.at(token.loc),
                     expr: Box::new(right),
                 }
@@ -544,18 +651,28 @@ impl Parser {
                 self.advance();
                 let right = self.parse_expr(Precedence::Prefix)?;
                 let loc = token.loc.merge(right.loc);
-                Ok(UnresolvedExpr::Unary {
+                Ok(SourceExpr::Unary {
                     op: UnaryOp::Neg.at(token.loc),
                     expr: Box::new(right),
                 }
                 .at(loc))
             }
-            Token::Ident(name) => {
+            Token::LowerIdent(name) => {
                 self.advance();
                 if self.current_is(TokenKind::Dot) {
                     self.parse_path(name.at(token.loc))
                 } else {
-                    Ok(UnresolvedExpr::Ident(name).at(token.loc))
+                    Ok(SourceExpr::Ident(name).at(token.loc))
+                }
+            }
+            Token::UpperIdent(name) => {
+                self.advance();
+                if self.current_is(TokenKind::Dot) {
+                    self.parse_path(name.at(token.loc))
+                } else if self.current_is(TokenKind::LeftBrace) {
+                    self.parse_struct_lit(name.at(token.loc))
+                } else {
+                    Ok(SourceExpr::Ident(name).at(token.loc))
                 }
             }
             Token::LeftParenthesis => {
@@ -563,7 +680,7 @@ impl Parser {
                 if self.current_is(TokenKind::RightParenthesis) {
                     let loc = token.loc.merge(self.current_loc()?);
                     self.advance();
-                    Ok(UnresolvedExpr::Lit(Lit::Unit).at(loc))
+                    Ok(SourceExpr::Lit(Lit::Unit).at(loc))
                 } else {
                     let expr = self.parse_expr(Precedence::None)?;
                     try_consume!(self, TokenKind::RightParenthesis);
@@ -572,7 +689,7 @@ impl Parser {
             }
             Token::LeftBracket => {
                 self.advance();
-                let mut elements: Vec<Located<UnresolvedExpr>> = Vec::new();
+                let mut elements: Vec<Located<SourceExpr>> = Vec::new();
                 while !self.current_is(TokenKind::RightBracket) {
                     let expr = self.parse_expr(Precedence::None)?;
                     elements.push(expr);
@@ -583,11 +700,11 @@ impl Parser {
                 }
                 let loc = token.loc.merge(self.current_loc()?);
                 self.advance();
-                Ok(UnresolvedExpr::List { elements }.at(loc))
+                Ok(SourceExpr::List { elements }.at(loc))
             }
             Token::Lit(value) => {
                 self.advance();
-                Ok(UnresolvedExpr::Lit(value).at(token.loc))
+                Ok(SourceExpr::Lit(value).at(token.loc))
             }
             Token::LeftBrace => self.parse_block(),
             Token::If => self.parse_if(),
@@ -601,9 +718,9 @@ impl Parser {
 
     fn parse_infix(
         &mut self,
-        left: Located<UnresolvedExpr>,
+        left: Located<SourceExpr>,
         precedence: Precedence,
-    ) -> Result<Located<UnresolvedExpr>> {
+    ) -> Result<Located<SourceExpr>> {
         let token = self.current_or_eof()?;
         let loc = token.loc;
         let op = match token.node {
@@ -636,7 +753,7 @@ impl Parser {
         let right = self.parse_expr(precedence)?;
         let loc = left.loc.merge(right.loc);
 
-        Ok(UnresolvedExpr::Binary {
+        Ok(SourceExpr::Binary {
             left: Box::new(left),
             op,
             right: Box::new(right),
@@ -644,7 +761,7 @@ impl Parser {
         .at(loc))
     }
 
-    fn parse_if(&mut self) -> Result<Located<UnresolvedExpr>> {
+    fn parse_if(&mut self) -> Result<Located<SourceExpr>> {
         let loc = self.current_loc()?;
         self.advance();
         let condition = self.parse_expr(Precedence::None)?;
@@ -668,7 +785,7 @@ impl Parser {
 
         let otherwise = Box::new(self.parse_expr(Precedence::None)?);
         let loc = loc.merge(otherwise.loc);
-        Ok(UnresolvedExpr::If {
+        Ok(SourceExpr::If {
             branches,
             otherwise,
         }

@@ -33,6 +33,19 @@ pub enum ResolvedExpr {
     List {
         elements: Vec<Located<Self>>,
     },
+    StructLit {
+        owner: SymbolId,
+        fields: Vec<(Located<String>, Located<Self>)>,
+    },
+    Ctor {
+        owner: SymbolId,
+        variant: SymbolId,
+        tag: u32,
+    },
+    Field {
+        object: Box<Located<Self>>,
+        field: Located<String>,
+    },
     Block {
         stmts: Vec<Located<ResolvedStmt>>,
         result: Box<Located<Self>>,

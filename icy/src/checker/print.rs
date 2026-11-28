@@ -1,12 +1,9 @@
 use crate::{
     checker::{TypedExpr, TypedExprKind, TypedFunction, TypedStmt},
-    model::{Located, Pat},
-    resolver::SymbolId,
+    model::Pat,
+    resolver::{SymbolId, Symbols},
 };
-use oxc_index::IndexVec;
 use std::fmt::{self, Display, Formatter};
-
-type Symbols = IndexVec<SymbolId, Located<String>>;
 
 pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
 
@@ -37,7 +34,7 @@ fn write_stmt(
         TypedStmt::Function(TypedFunction { sym, clauses, ty }) => {
             write!(f, "{pad}")?;
             write_sym(f, syms, *sym)?;
-            writeln!(f, " : {ty}")?;
+            writeln!(f, " : {}", ty.display(syms))?;
             for clause in clauses {
                 write!(f, "{pad}")?;
                 write_sym(f, syms, *sym)?;
@@ -77,6 +74,19 @@ fn write_expr(
                 write_expr(f, syms, &element.node, 0)?;
             }
             write!(f, "]")?;
+        }
+        TypedExprKind::StructLit { fields } => {
+            write!(f, "{} {{", expr.ty.display(syms))?;
+            for (i, field) in fields.iter().enumerate() {
+                write!(f, "{}", if i == 0 { " " } else { ", " })?;
+                write_expr(f, syms, &field.node, 0)?;
+            }
+            write!(f, " }}")?;
+        }
+        TypedExprKind::Ctor { tag } => write!(f, "ctor#{tag}")?,
+        TypedExprKind::Field { object, index } => {
+            write_expr(f, syms, &object.node, 1)?;
+            write!(f, ".#{index}")?;
         }
         TypedExprKind::Unary { op, expr: inner } => {
             write!(f, "{op}")?;
@@ -134,7 +144,7 @@ fn write_expr(
         }
     }
 
-    write!(f, " : {}", expr.ty)?;
+    write!(f, " : {}", expr.ty.display(syms))?;
     if paren {
         write!(f, ")")?;
     }
@@ -147,6 +157,11 @@ fn write_pat(f: &mut Formatter<'_>, syms: &Symbols, pat: &Pat, atom: bool) -> fm
         Pat::EmptyList => write!(f, "[]"),
         Pat::Lit(lit) => write!(f, "{lit}"),
         Pat::Param(sym) => write_sym(f, syms, *sym),
+        Pat::Ctor { owner, variant, .. } => {
+            write_sym(f, syms, *owner)?;
+            write!(f, ".")?;
+            write_sym(f, syms, *variant)
+        }
         Pat::Cons { x, xs } => {
             if atom {
                 write!(f, "(")?;

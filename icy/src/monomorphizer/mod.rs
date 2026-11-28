@@ -1,13 +1,13 @@
 mod concrete_signature;
 mod mono_expr;
 mod mono_stmt;
-mod mono_ty;
+mod mono_type;
 mod print;
 
 pub use concrete_signature::ConcreteSignature;
 pub use mono_expr::{Instance, LocalKey, MonoExpr, MonoExprKind};
 pub use mono_stmt::{MonoFunction, MonoLocalFunction, MonoLocalInstance, MonoStmt};
-pub use mono_ty::MonoTy;
+pub use mono_type::MonoType;
 pub use print::Pretty;
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     cir::{CirExpr, CirExprKind, CirFunction, CirStmt},
     diagnostics::UnwrapOrIce as _,
     intrinsics::Intrinsic,
-    model::{Loc, Located, LocatedExt as _, Ty, TyVar},
+    model::{Loc, Located, LocatedExt as _, Type, TypeVar},
     resolver::SymbolId,
 };
 use std::collections::{HashMap, HashSet};
@@ -50,7 +50,7 @@ struct Monomorphizer<'a> {
 
 struct BlockCtx {
     scope_instance: u32,
-    subst: HashMap<TyVar, MonoTy>,
+    subst: HashMap<TypeVar, MonoType>,
     defs: Vec<LocalDef>,
     by_sym: HashMap<SymbolId, usize>,
 }
@@ -99,7 +99,7 @@ impl<'a> Monomorphizer<'a> {
     fn rewrite_stmt(
         &mut self,
         stmt: Located<CirStmt>,
-        subst: &HashMap<TyVar, MonoTy>,
+        subst: &HashMap<TypeVar, MonoType>,
     ) -> Located<MonoStmt> {
         let Located { node, loc } = stmt;
 
@@ -110,8 +110,8 @@ impl<'a> Monomorphizer<'a> {
                 sym,
                 body: self.rewrite_expr(body, subst),
                 sig: ConcreteSignature {
-                    params: sig.params.iter().map(|t| to_mono_ty(t, subst)).collect(),
-                    ret: to_mono_ty(&sig.ret, subst),
+                    params: sig.params.iter().map(|t| to_mono_type(t, subst)).collect(),
+                    ret: to_mono_type(&sig.ret, subst),
                 },
             }),
 
@@ -128,7 +128,7 @@ impl<'a> Monomorphizer<'a> {
         &mut self,
         stmts: Vec<Located<CirStmt>>,
         result: Option<Located<CirExpr>>,
-        subst: &HashMap<TyVar, MonoTy>,
+        subst: &HashMap<TypeVar, MonoType>,
     ) -> (Vec<Located<MonoStmt>>, Option<Located<MonoExpr>>) {
         let scope_instance = self.next_scope_instance;
         self.next_scope_instance += 1;
@@ -205,7 +205,7 @@ impl<'a> Monomorphizer<'a> {
         &mut self,
         ctx_index: usize,
         def_index: usize,
-        use_ty: &MonoTy,
+        use_type: &MonoType,
         loc: Loc,
     ) -> MonoExprKind {
         let (scope_instance, def_sym, def_sig, def_body, ctx_subst) = {
@@ -220,27 +220,30 @@ impl<'a> Monomorphizer<'a> {
             )
         };
 
-        let params_ty = def_sig.params.clone();
-        let ret_ty = def_sig.ret;
-        let arity = params_ty.len();
+        let params_type = def_sig.params.clone();
+        let ret_type = def_sig.ret;
+        let arity = params_type.len();
 
         let mut subst = ctx_subst;
         if arity == 0 {
-            unify_one(&ret_ty, use_ty, &mut subst);
+            unify_one(&ret_type, use_type, &mut subst);
         } else {
-            let full = params_ty
+            let full = params_type
                 .iter()
                 .rev()
-                .fold(ret_ty.clone(), |acc, param| Ty::Arrow {
+                .fold(ret_type.clone(), |acc, param| Type::Arrow {
                     param: Box::new(param.clone()),
                     ret: Box::new(acc),
                 });
-            unify_one(&full, use_ty, &mut subst);
+            unify_one(&full, use_type, &mut subst);
         }
 
         let sig = ConcreteSignature {
-            params: params_ty.iter().map(|ty| to_mono_ty(ty, &subst)).collect(),
-            ret: to_mono_ty(&ret_ty, &subst),
+            params: params_type
+                .iter()
+                .map(|ty| to_mono_type(ty, &subst))
+                .collect(),
+            ret: to_mono_type(&ret_type, &subst),
         };
 
         let existing = self.block_stack[ctx_index].defs[def_index]
@@ -258,7 +261,7 @@ impl<'a> Monomorphizer<'a> {
                     sig,
                     body: MonoExpr {
                         kind: MonoExprKind::Lit(crate::model::Lit::Unit),
-                        ty: MonoTy::Unit,
+                        ty: MonoType::Unit,
                     }
                     .at(loc),
                 });
@@ -280,7 +283,7 @@ impl<'a> Monomorphizer<'a> {
     fn rewrite_expr(
         &mut self,
         expr: Located<CirExpr>,
-        subst: &HashMap<TyVar, MonoTy>,
+        subst: &HashMap<TypeVar, MonoType>,
     ) -> Located<MonoExpr> {
         let Located { node, loc } = expr;
         let CirExpr { kind, ty } = node;
@@ -289,11 +292,11 @@ impl<'a> Monomorphizer<'a> {
             CirExprKind::Lit(value) => MonoExprKind::Lit(value),
             CirExprKind::Ident(sym) => {
                 if let Some((ctx_index, def_index)) = self.find_local(sym) {
-                    let use_ty = to_mono_ty(&ty, subst);
-                    self.use_local(ctx_index, def_index, &use_ty, loc)
+                    let use_type = to_mono_type(&ty, subst);
+                    self.use_local(ctx_index, def_index, &use_type, loc)
                 } else if let Some(template) = self.templates.get(&sym).cloned() {
-                    let use_ty = to_mono_ty(&ty, subst);
-                    MonoExprKind::Instance(self.instantiate(sym, &template, &use_ty))
+                    let use_type = to_mono_type(&ty, subst);
+                    MonoExprKind::Instance(self.instantiate(sym, &template, &use_type))
                 } else if let Some(sig) = self.concrete.get(&sym) {
                     MonoExprKind::Instance(Instance {
                         sym,
@@ -334,6 +337,17 @@ impl<'a> Monomorphizer<'a> {
                     .map(|e| self.rewrite_expr(e, subst))
                     .collect(),
             },
+            CirExprKind::StructLit { fields } => MonoExprKind::StructLit {
+                fields: fields
+                    .into_iter()
+                    .map(|f| self.rewrite_expr(f, subst))
+                    .collect(),
+            },
+            CirExprKind::Ctor { tag } => MonoExprKind::Ctor { tag },
+            CirExprKind::Field { object, index } => MonoExprKind::Field {
+                object: Box::new(self.rewrite_expr(*object, subst)),
+                index,
+            },
             CirExprKind::Block { stmts, result } => {
                 let (stmts, result) = self.rewrite_block(stmts, Some(*result), subst);
                 MonoExprKind::Block {
@@ -350,6 +364,10 @@ impl<'a> Monomorphizer<'a> {
             CirExprKind::Tail(expr) => {
                 MonoExprKind::Tail(Box::new(self.rewrite_expr(*expr, subst)))
             }
+            CirExprKind::IsTag { expr, tag } => MonoExprKind::IsTag {
+                expr: Box::new(self.rewrite_expr(*expr, subst)),
+                tag,
+            },
             CirExprKind::Path { module, item } => MonoExprKind::Path { module, item },
             CirExprKind::LetIn {
                 let_sym,
@@ -390,7 +408,7 @@ impl<'a> Monomorphizer<'a> {
         Located {
             node: MonoExpr {
                 kind: mono_kind,
-                ty: to_mono_ty(&ty, subst),
+                ty: to_mono_type(&ty, subst),
             },
             loc,
         }
@@ -400,22 +418,22 @@ impl<'a> Monomorphizer<'a> {
         &mut self,
         sym: SymbolId,
         template: &Located<Template>,
-        use_ty: &MonoTy,
+        use_type: &MonoType,
     ) -> Instance {
         let sig = &template.node.sig;
         let full = sig
             .params
             .iter()
             .rev()
-            .fold(sig.ret.clone(), |acc, p| Ty::Arrow {
+            .fold(sig.ret.clone(), |acc, p| Type::Arrow {
                 param: Box::new(p.clone()),
                 ret: Box::new(acc),
             });
         let mut subst = HashMap::new();
-        unify_one(&full, use_ty, &mut subst);
+        unify_one(&full, use_type, &mut subst);
 
-        let args: Vec<_> = sig.params.iter().map(|t| to_mono_ty(t, &subst)).collect();
-        let ret = to_mono_ty(&template.node.sig.ret, &subst);
+        let args: Vec<_> = sig.params.iter().map(|t| to_mono_type(t, &subst)).collect();
+        let ret = to_mono_type(&template.node.sig.ret, &subst);
         let instance = Instance {
             sym,
             args: args.clone(),
@@ -503,9 +521,9 @@ impl TemplateSplitter {
                                         .sig
                                         .params
                                         .iter()
-                                        .map(|t| to_mono_ty(t, &HashMap::new()))
+                                        .map(|t| to_mono_type(t, &HashMap::new()))
                                         .collect(),
-                                    ret: to_mono_ty(&function.sig.ret, &HashMap::new()),
+                                    ret: to_mono_type(&function.sig.ret, &HashMap::new()),
                                 },
                             );
                             self.functions.push(CirStmt::Function(function).at(loc));
@@ -568,6 +586,13 @@ impl TemplateSplitter {
             CirExprKind::List { elements } => CirExprKind::List {
                 elements: elements.into_iter().map(|e| self.expr(e)).collect(),
             },
+            CirExprKind::StructLit { fields } => CirExprKind::StructLit {
+                fields: fields.into_iter().map(|f| self.expr(f)).collect(),
+            },
+            CirExprKind::Field { object, index } => CirExprKind::Field {
+                object: Box::new(self.expr(*object)),
+                index,
+            },
             CirExprKind::LetIn {
                 let_sym,
                 let_value,
@@ -580,6 +605,10 @@ impl TemplateSplitter {
             CirExprKind::IsNil(expr) => CirExprKind::IsNil(Box::new(self.expr(*expr))),
             CirExprKind::Head(expr) => CirExprKind::Head(Box::new(self.expr(*expr))),
             CirExprKind::Tail(expr) => CirExprKind::Tail(Box::new(self.expr(*expr))),
+            CirExprKind::IsTag { expr, tag } => CirExprKind::IsTag {
+                expr: Box::new(self.expr(*expr)),
+                tag,
+            },
             CirExprKind::Cons { head, tail } => CirExprKind::Cons {
                 head: Box::new(self.expr(*head)),
                 tail: Box::new(self.expr(*tail)),
@@ -594,6 +623,7 @@ impl TemplateSplitter {
             kind @ (CirExprKind::Lit(_)
             | CirExprKind::Ident(_)
             | CirExprKind::Param(_)
+            | CirExprKind::Ctor { .. }
             | CirExprKind::Path { .. }
             | CirExprKind::Readln) => kind,
         };
@@ -612,56 +642,58 @@ fn split_templates(
     TemplateSplitter::new().run(stmts)
 }
 
-fn to_mono_ty(ty: &Ty, subst: &HashMap<TyVar, MonoTy>) -> MonoTy {
+fn to_mono_type(ty: &Type, subst: &HashMap<TypeVar, MonoType>) -> MonoType {
     match ty.chase() {
-        Ty::Var(n) => subst
+        Type::Var(n) => subst
             .get(&n)
             .cloned()
             .unwrap_or_else(|| todo!("return only generics")),
-        Ty::Bool => MonoTy::Bool,
-        Ty::Int => MonoTy::Int,
-        Ty::Float => MonoTy::Float,
-        Ty::Str => MonoTy::Str,
-        Ty::Unit => MonoTy::Unit,
-        Ty::Arrow { param, ret } => MonoTy::Arrow {
-            param: Box::new(to_mono_ty(&param, subst)),
-            ret: Box::new(to_mono_ty(&ret, subst)),
+        Type::Bool => MonoType::Bool,
+        Type::Int => MonoType::Int,
+        Type::Float => MonoType::Float,
+        Type::Str => MonoType::Str,
+        Type::Unit => MonoType::Unit,
+        Type::Arrow { param, ret } => MonoType::Arrow {
+            param: Box::new(to_mono_type(&param, subst)),
+            ret: Box::new(to_mono_type(&ret, subst)),
         },
-        Ty::Action { .. } => unreachable!("actions must be erased before monomorphization"),
-        Ty::List { elements } => MonoTy::List {
-            elements: Box::new(to_mono_ty(&elements, subst)),
+        Type::Action { .. } => unreachable!("actions must be erased before monomorphization"),
+        Type::List { elements } => MonoType::List {
+            elements: Box::new(to_mono_type(&elements, subst)),
         },
+        Type::Named(sym) => MonoType::Named(sym),
     }
 }
 
-fn contains_var(ty: &Ty) -> bool {
+fn contains_var(ty: &Type) -> bool {
     match ty {
-        Ty::Var(_) => true,
-        Ty::Arrow { param, ret } => contains_var(param) || contains_var(ret),
-        Ty::Action { ret } => contains_var(ret),
-        Ty::List { elements } => contains_var(elements),
-        Ty::Bool | Ty::Float | Ty::Int | Ty::Str | Ty::Unit => false,
+        Type::Var(_) => true,
+        Type::Arrow { param, ret } => contains_var(param) || contains_var(ret),
+        Type::Action { ret } => contains_var(ret),
+        Type::List { elements } => contains_var(elements),
+        Type::Bool | Type::Float | Type::Int | Type::Str | Type::Unit | Type::Named(_) => false,
     }
 }
 
-fn unify_one(generic: &Ty, concrete: &MonoTy, subst: &mut HashMap<TyVar, MonoTy>) {
+fn unify_one(generic: &Type, concrete: &MonoType, subst: &mut HashMap<TypeVar, MonoType>) {
     match (generic.chase(), concrete) {
-        (Ty::Var(n), c) => match subst.get(&n) {
+        (Type::Var(n), c) => match subst.get(&n) {
             Some(prev) => assert_eq!(prev, c, "conflicting bindings for {n:?}"),
             None => {
                 subst.insert(n, c.clone());
             }
         },
-        (Ty::Arrow { param: gp, ret: gr }, MonoTy::Arrow { param: cp, ret: cr }) => {
+        (Type::Arrow { param: gp, ret: gr }, MonoType::Arrow { param: cp, ret: cr }) => {
             unify_one(&gp, cp, subst);
             unify_one(&gr, cr, subst);
         }
-        (Ty::List { elements: g }, MonoTy::List { elements: c }) => unify_one(&g, c, subst),
-        (Ty::Bool, MonoTy::Bool)
-        | (Ty::Int, MonoTy::Int)
-        | (Ty::Float, MonoTy::Float)
-        | (Ty::Str, MonoTy::Str)
-        | (Ty::Unit, MonoTy::Unit) => {}
+        (Type::List { elements: g }, MonoType::List { elements: c }) => unify_one(&g, c, subst),
+        (Type::Named(g), MonoType::Named(c)) => assert_eq!(g, *c, "conflicting named types"),
+        (Type::Bool, MonoType::Bool)
+        | (Type::Int, MonoType::Int)
+        | (Type::Float, MonoType::Float)
+        | (Type::Str, MonoType::Str)
+        | (Type::Unit, MonoType::Unit) => {}
         (g, c) => unreachable!("mono mismatch: {g:?} vs {c:?}"),
     }
 }
