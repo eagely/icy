@@ -365,12 +365,11 @@ impl Parser {
         self.advance();
 
         let mut params = Vec::new();
-        let mut ty = self.parse_type()?;
-        while !self.current_is(TokenKind::Semicolon) && !self.is_eof() {
-            params.push(ty);
-            ty = self.parse_type()?;
+        let mut ret = self.parse_type()?;
+        while let SourceType::Arrow { param, ret: next } = ret.node {
+            params.push(*param);
+            ret = *next;
         }
-        let ret = ty;
 
         let loc = name.loc.merge(ret.loc);
         Ok(SourceStmt::FunctionDeclaration {
@@ -381,6 +380,21 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Result<Located<SourceType>> {
+        let param = self.parse_type_atom()?;
+        if !self.current_is(TokenKind::RightArrow) {
+            return Ok(param);
+        }
+        self.advance();
+        let ret = self.parse_type()?;
+        let loc = param.loc.merge(ret.loc);
+        Ok(SourceType::Arrow {
+            param: Box::new(param),
+            ret: Box::new(ret),
+        }
+        .at(loc))
+    }
+
+    fn parse_type_atom(&mut self) -> Result<Located<SourceType>> {
         let token = self.current_or_eof()?;
         let loc = token.loc;
 
@@ -393,6 +407,13 @@ impl Parser {
                 self.advance();
                 SourceType::Named(name.at(loc))
             }
+            Token::LeftBracket => {
+                self.advance();
+                let elements = self.parse_type()?;
+                let loc = loc.merge(self.current_loc()?);
+                try_consume!(self, TokenKind::RightBracket);
+                return Ok(SourceType::List(Box::new(elements)).at(loc));
+            }
             Token::LeftParenthesis => {
                 self.advance();
                 if self.current_is(TokenKind::RightParenthesis) {
@@ -401,7 +422,7 @@ impl Parser {
                 } else {
                     let inner = self.parse_type()?;
                     try_consume!(self, TokenKind::RightParenthesis);
-                    inner.node
+                    return Ok(inner);
                 }
             }
             other => {
@@ -417,7 +438,7 @@ impl Parser {
     }
 
     fn parse_pattern(&mut self) -> Result<Located<SourcePat>> {
-        let first = self.parse_single_pattern()?;
+        let first = self.parse_pattern_atom()?;
         if !self.current_is(TokenKind::Pipe) {
             return Ok(first);
         }
@@ -425,13 +446,13 @@ impl Parser {
         let mut patterns = vec![first];
         while self.current_is(TokenKind::Pipe) {
             self.advance();
-            patterns.push(self.parse_single_pattern()?);
+            patterns.push(self.parse_pattern_atom()?);
         }
         let loc = loc.merge(patterns.last().unwrap().loc);
         Ok(SourcePat::Group { patterns }.at(loc))
     }
 
-    fn parse_single_pattern(&mut self) -> Result<Located<SourcePat>> {
+    fn parse_pattern_atom(&mut self) -> Result<Located<SourcePat>> {
         let c = self.current_or_eof()?;
         match c.node {
             Token::Underscore => {
@@ -492,8 +513,8 @@ impl Parser {
     fn parse_cons_pattern(&mut self) -> Result<Located<SourcePat>> {
         let loc = self.current_loc()?;
         self.advance();
-        let x = self.parse_single_pattern()?;
-        let xs = self.parse_single_pattern()?;
+        let x = self.parse_pattern_atom()?;
+        let xs = self.parse_pattern_atom()?;
         let loc = loc.merge(xs.loc);
         Ok(SourcePat::Cons {
             x: Box::new(x),

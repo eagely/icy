@@ -4,13 +4,13 @@ struct Tagged { color: Color, n: Int };
 
 enum Color { Red, Green, Blue };
 
-getX : Point Int;
+getX : Point -> Int;
 getX p = p.x;
 
-getY : Point Int;
+getY : Point -> Int;
 getY p = p.y;
 
-idColor : Color Color;
+idColor : Color -> Color;
 idColor c = c;
 
 eq a b = a == b;

@@ -4,33 +4,33 @@ struct Tagged { color: Color, n: Int };
 
 enum Color { Red, Green, Blue };
 
-getX : Point Int;
+getX : Point -> Int;
 getX p = p.x;
 
-getY : Point Int;
+getY : Point -> Int;
 getY p = p.y;
 
-startX : Line Int;
+startX : Line -> Int;
 startX l = l.a.x;
 
-endY : Line Int;
+endY : Line -> Int;
 endY l = l.b.y;
 
-shift : Point Int Point;
+shift : Point -> Int -> Point;
 shift p dx = Point { x: p.x + dx, y: p.y };
 
-idPoint : Point Point;
+idPoint : Point -> Point;
 idPoint p = p;
 
-idColor : Color Color;
+idColor : Color -> Color;
 idColor c = c;
 
-name : Color Int;
+name : Color -> Int;
 name Color.Red = 1;
 name Color.Green = 2;
 name Color.Blue = 3;
 
-colorOf : Tagged Color;
+colorOf : Tagged -> Color;
 colorOf t = t.color;
 
 firstIsRed (cons Color.Red _) = true;

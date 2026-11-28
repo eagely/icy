@@ -1,0 +1,32 @@
+sum : [Int] -> Int;
+sum [] = 0;
+sum (cons x xs) = x + sum xs;
+
+map : (a -> b) -> [a] -> [b];
+map f [] = [];
+map f (cons x xs) = cons (f x) (map f xs);
+
+twice : (a -> a) -> a -> a;
+twice f x = f (f x);
+
+apply : (a -> b) -> a -> b;
+apply f x = f x;
+
+compose : (b -> c) -> (a -> b) -> a -> c;
+compose g f x = g (f x);
+
+const : a -> b -> a;
+const x _ = x;
+
+inc x = x + 1;
+
+impure {
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  check "list type annotation" (sum [1, 2, 3] == 6);
+  check "function type annotation" (twice inc 0 == 2);
+  check "generic list and function type annotation" (map inc [1, 2, 3] == [2, 3, 4]);
+  check "parenthesized arrow is a single function parameter" (apply inc 1 == 2);
+  check "parenthesized arrows in higher-order signature" (compose inc inc 0 == 2);
+  check "unparenthesized arrows are separate parameters" (const 1 "ignored" == 1);
+};

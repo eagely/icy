@@ -177,7 +177,7 @@ impl Resolver<'_> {
                 let mut vars = HashMap::new();
                 let mut resolved_fields = Vec::with_capacity(fields.len());
                 for (field, ty) in fields {
-                    if matches!(&ty.node, SourceType::Var(_)) {
+                    if ty.node.contains_var() {
                         return err!(
                             ErrorKind::UnsupportedExpr,
                             ty.loc,
@@ -687,6 +687,13 @@ impl Resolver<'_> {
                 let var = vars.entry(name.node).or_insert_with(TypeVar::fresh);
                 Ok(Type::Var(var.clone()))
             }
+            SourceType::List(elements) => Ok(Type::List {
+                elements: Box::new(self.resolve_type(*elements, vars)?),
+            }),
+            SourceType::Arrow { param, ret } => Ok(Type::Arrow {
+                param: Box::new(self.resolve_type(*param, vars)?),
+                ret: Box::new(self.resolve_type(*ret, vars)?),
+            }),
         }
     }
 
