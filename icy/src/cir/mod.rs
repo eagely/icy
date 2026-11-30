@@ -115,9 +115,6 @@ impl<'sym> Cir<'sym> {
             .at(loc),
             TypedExprKind::Block { stmts, result } => self.lower_block(stmts, *result, ty, loc),
             TypedExprKind::Lambda { pattern, body } => self.lower_lambda(pattern, *body, ty, loc),
-            TypedExprKind::Path { .. } => {
-                todo!()
-            }
         }
     }
 

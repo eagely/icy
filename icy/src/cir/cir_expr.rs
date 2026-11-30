@@ -3,7 +3,6 @@ use crate::{
     model::{BinOp, Lit, Located, Pat, Type, UnaryOp},
     resolver::SymbolId,
 };
-use std::{path::Path, rc::Rc};
 
 #[derive(Debug, Clone)]
 pub struct CirExpr {
@@ -68,10 +67,6 @@ pub enum CirExprKind {
     IsTag {
         expr: Box<Located<CirExpr>>,
         tag: u32,
-    },
-    Path {
-        module: Rc<Path>,
-        item: Located<String>,
     },
 
     // intrinsics

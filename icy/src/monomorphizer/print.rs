@@ -1,12 +1,8 @@
 use crate::{
-    model::Located,
     monomorphizer::{LocalKey, MonoExpr, MonoExprKind, MonoFunction, MonoLocalFunction, MonoStmt},
-    resolver::SymbolId,
+    resolver::{SymbolId, Symbols},
 };
-use oxc_index::IndexVec;
 use std::fmt::{self, Display, Formatter};
-
-type Symbols = IndexVec<SymbolId, Located<String>>;
 
 pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
 
@@ -206,9 +202,6 @@ fn write_expr(
         MonoExprKind::Lambda { body, .. } => {
             write!(f, "\\_ $ ")?;
             write_expr(f, syms, &body.node, depth, 0)?;
-        }
-        MonoExprKind::Path { module, item } => {
-            write!(f, "{}.{}", module.display(), item.node)?;
         }
         MonoExprKind::Cons { head, tail } => {
             write!(f, "cons ")?;

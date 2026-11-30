@@ -7,19 +7,19 @@ pub struct TypeEnv {
 }
 
 impl TypeEnv {
-    pub fn root(builtins: &HashMap<&'static str, SymbolId>) -> Rc<RefCell<Self>> {
-        let mut bindings = HashMap::new();
-
-        for &intrinsic in Intrinsic::ALL {
-            bindings.insert(builtins[intrinsic.name()], intrinsic.scheme());
-        }
+    pub fn root(
+        intrinsics: &HashMap<Intrinsic, SymbolId>,
+        schemes: &HashMap<SymbolId, Scheme>,
+    ) -> Rc<RefCell<Self>> {
+        let bindings = intrinsics
+            .iter()
+            .map(|(&intrinsic, &sym)| (sym, intrinsic.scheme()))
+            .chain(schemes.iter().map(|(&sym, scheme)| (sym, scheme.clone())))
+            .collect();
 
         Rc::new(RefCell::new(Self {
-            bindings: HashMap::new(),
-            parent: Some(Rc::new(RefCell::new(Self {
-                bindings,
-                parent: None,
-            }))),
+            bindings,
+            parent: None,
         }))
     }
 

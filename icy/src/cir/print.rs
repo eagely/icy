@@ -163,9 +163,6 @@ fn write_expr(
             write!(f, "\\_ $ ")?;
             write_expr(f, syms, &body.node, depth, 0)?;
         }
-        CirExprKind::Path { module, item } => {
-            write!(f, "{}.{}", module.display(), item.node)?;
-        }
         CirExprKind::Cons { head, tail } => {
             write!(f, "cons ")?;
             write_expr(f, syms, &head.node, depth, 1)?;

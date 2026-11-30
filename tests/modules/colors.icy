@@ -1,0 +1,6 @@
+enum Color { Red, Green, Blue };
+
+name : Color -> Int;
+name Color.Red = 1;
+name Color.Green = 2;
+name Color.Blue = 3;

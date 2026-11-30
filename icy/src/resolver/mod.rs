@@ -1,4 +1,5 @@
 mod ids;
+mod interface;
 mod print;
 mod resolved_clause;
 mod resolved_expr;
@@ -8,17 +9,17 @@ mod signature;
 mod symbol;
 
 pub use ids::SymbolId;
+pub use interface::ModuleInterface;
 pub use print::Pretty;
 pub use resolved_clause::ResolvedClause;
 pub use resolved_expr::ResolvedExpr;
 pub use resolved_stmt::{ResolvedFunction, ResolvedStmt};
 pub use signature::Signature;
-pub use symbol::{BuiltinType, Symbol};
+pub use symbol::{Symbol, SymbolTable, Symbols};
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     err,
-    intrinsics::Intrinsic,
     model::{Loc, Located, LocatedExt as _, Pat, Type, TypeVar},
     parser::{Clause, SourceExpr, SourcePat, SourceSignature, SourceStmt, SourceType},
     resolver::{
@@ -27,85 +28,50 @@ use crate::{
     },
 };
 use oxc_index::IndexVec;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+};
 
 #[derive(Debug)]
 pub struct Resolved {
-    pub private_symbols: HashSet<String>,
     pub ast: Vec<Located<ResolvedStmt>>,
-    pub builtins: HashMap<&'static str, SymbolId>,
-}
-
-pub type Symbols = IndexVec<SymbolId, Located<String>>;
-
-impl Resolved {
-    pub fn intrinsics(&self) -> HashMap<Intrinsic, SymbolId> {
-        Intrinsic::ALL
-            .iter()
-            .filter_map(|&intrinsic| {
-                self.builtins
-                    .get(intrinsic.name())
-                    .map(|&sym| (intrinsic, sym))
-            })
-            .collect()
-    }
+    pub interface: ModuleInterface,
 }
 
 pub fn resolve(
     stmts: Vec<Located<SourceStmt>>,
-    names: &mut IndexVec<SymbolId, Located<String>>,
+    table: &mut SymbolTable,
+    imports: &HashMap<PathBuf, Rc<ModuleInterface>>,
 ) -> Result<Resolved> {
     let mut scopes: IndexVec<ScopeId, Scope> = IndexVec::new();
     let root = scopes.push(Scope::new(ScopeKind::Module, None));
     let mut resolver = Resolver {
-        names,
-        info: HashMap::new(),
+        table,
+        imports,
         scopes,
         current: root,
+        interface: ModuleInterface::default(),
     };
-    let builtins = Intrinsic::ALL
-        .iter()
-        .map(|intrinsic| {
-            let name = intrinsic.name();
-            let sym = resolver.insert(name.to_string(), Symbol::Function, Loc::zero(), true);
-            (name, sym)
-        })
-        .collect();
-    for builtin in BuiltinType::ALL {
-        resolver.insert(
-            builtin.name().to_string(),
-            Symbol::BuiltinType(builtin),
-            Loc::zero(),
-            true,
-        );
+
+    for (&name, &sym) in &resolver.table.builtins {
+        resolver.scopes[root].names.insert(name.to_string(), sym);
     }
+
     let ast = resolver.resolve_stmts(stmts)?;
-
-    let private = resolver.scopes[root]
-        .names
-        .values()
-        .filter(|&id| !resolver.info[id].public)
-        .map(|id| resolver.names[*id].node.clone())
-        .collect();
-
     Ok(Resolved {
-        private_symbols: private,
         ast,
-        builtins,
+        interface: resolver.interface,
     })
 }
 
-struct SymbolInfo {
-    kind: Symbol,
-    public: bool,
-    members: HashMap<String, SymbolId>,
-}
-
-struct Resolver<'n> {
-    names: &'n mut IndexVec<SymbolId, Located<String>>,
-    info: HashMap<SymbolId, SymbolInfo>,
+struct Resolver<'t> {
+    table: &'t mut SymbolTable,
+    imports: &'t HashMap<PathBuf, Rc<ModuleInterface>>,
     scopes: IndexVec<ScopeId, Scope>,
     current: ScopeId,
+    interface: ModuleInterface,
 }
 
 impl Resolver<'_> {
@@ -211,7 +177,7 @@ impl Resolver<'_> {
             SourceExpr::Ident(name) => {
                 let name = name.at(loc);
                 let sym = self.lookup(&name)?;
-                match self.info[&sym].kind {
+                match self.table.info[&sym].kind {
                     Symbol::Function | Symbol::Param => ResolvedExpr::Ident(sym),
                     ref other => {
                         return err!(
@@ -261,16 +227,16 @@ impl Resolver<'_> {
                     .map(|e| self.resolve_expr(e))
                     .collect::<Result<Vec<_>>>()?,
             },
-            SourceExpr::StructLit { name, fields } => {
-                let owner = self.lookup(&name)?;
-                if !matches!(self.info[&owner].kind, Symbol::Struct) {
+            SourceExpr::StructLit { path, fields } => {
+                let owner = self.resolve_type_path(&path, loc)?;
+                if !matches!(self.table.info[&owner].kind, Symbol::Struct) {
                     return err!(
                         ErrorKind::UnsupportedExpr,
-                        name.loc,
+                        loc,
                         format!(
                             "Expected `{}` to be a struct, found {}",
-                            name.node,
-                            self.info[&owner].kind.describe()
+                            display_path(&path),
+                            self.table.info[&owner].kind.describe()
                         )
                     );
                 }
@@ -285,7 +251,7 @@ impl Resolver<'_> {
                 let result = Box::new(r.resolve_expr(*result)?);
                 Ok(ResolvedExpr::Block { stmts, result })
             })?,
-            SourceExpr::Path { segments, item } => self.resolve_path(&segments, item, loc)?,
+            SourceExpr::Path { path } => self.resolve_path(&path, loc)?,
         }
         .at(loc))
     }
@@ -300,20 +266,7 @@ impl Resolver<'_> {
         for stmt in stmts {
             match &stmt.node {
                 SourceStmt::Use { path, name, public } => {
-                    if *public && !at_root {
-                        return err!(
-                            ErrorKind::StrayVisibilityModifier,
-                            stmt.loc,
-                            "`pub use` is only allowed at module level"
-                        );
-                    }
-                    self.define(
-                        name,
-                        Symbol::Module {
-                            path: path.node.clone(),
-                        },
-                        *public,
-                    )?;
+                    self.hoist_use(&path.node, name.as_ref(), *public, at_root, stmt.loc)?;
                 }
                 SourceStmt::FunctionDefinition { name, clauses } => {
                     let arity = clauses.first().map_or(0, |c| c.patterns.len());
@@ -324,7 +277,10 @@ impl Resolver<'_> {
                             format!("The function `{}` has mismatched clause arities", name.node)
                         );
                     }
-                    self.define(name, Symbol::Function, at_root)?;
+                    let sym = self.define(name, Symbol::Function)?;
+                    if at_root {
+                        self.interface.items.insert(name.node.clone(), sym);
+                    }
                 }
                 SourceStmt::FunctionDeclaration { name, signature } => {
                     if declared.contains_key(&name.node) {
@@ -337,7 +293,10 @@ impl Resolver<'_> {
                     declared.insert(name.node.clone(), signature.clone().at(name.loc));
                 }
                 SourceStmt::Enum { name, variants } => {
-                    let owner = self.define(name, Symbol::Enum, at_root)?;
+                    let owner = self.define(name, Symbol::Enum)?;
+                    if at_root {
+                        self.interface.items.insert(name.node.clone(), owner);
+                    }
                     for (tag, variant) in variants.iter().enumerate() {
                         let tag = u32::try_from(tag)
                             .unwrap_or_ice(name.loc, "enum has more variants than fit in u32");
@@ -345,7 +304,10 @@ impl Resolver<'_> {
                     }
                 }
                 SourceStmt::Struct { name, fields } => {
-                    let owner = self.define(name, Symbol::Struct, at_root)?;
+                    let owner = self.define(name, Symbol::Struct)?;
+                    if at_root {
+                        self.interface.items.insert(name.node.clone(), owner);
+                    }
                     for (field, _) in fields {
                         self.define_member(owner, field, Symbol::Field)?;
                     }
@@ -356,7 +318,7 @@ impl Resolver<'_> {
 
         for (name, decl) in &declared {
             match self.scopes[self.current].get(name) {
-                Some(id) if matches!(self.info[&id].kind, Symbol::Function) => {}
+                Some(id) if matches!(self.table.info[&id].kind, Symbol::Function) => {}
                 Some(id) => {
                     return err!(
                         ErrorKind::DuplicateName,
@@ -364,7 +326,7 @@ impl Resolver<'_> {
                         format!(
                             "`{}` is declared as a function but defined as a {}",
                             name,
-                            self.info[&id].kind.describe()
+                            self.table.info[&id].kind.describe()
                         )
                     );
                 }
@@ -381,71 +343,144 @@ impl Resolver<'_> {
         Ok(declared)
     }
 
-    fn resolve_path(
+    fn hoist_use(
+        &mut self,
+        path: &PathBuf,
+        name: Option<&Located<String>>,
+        public: bool,
+        at_root: bool,
+        loc: Loc,
+    ) -> Result<()> {
+        if !at_root {
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                loc,
+                "`use` is only allowed at module level"
+            );
+        }
+        let interface = self
+            .imports
+            .get(path)
+            .cloned()
+            .unwrap_or_ice(loc, "an import was resolved before its module was loaded");
+        if let Some(name) = name {
+            self.define(
+                name,
+                Symbol::Module {
+                    interface: interface.clone(),
+                },
+            )?;
+            if public {
+                self.interface.modules.insert(name.node.clone(), interface);
+            }
+        } else {
+            self.import_glob(&interface, public, loc)?;
+        }
+        Ok(())
+    }
+
+    fn resolve_path(&self, path: &[Located<String>], loc: Loc) -> Result<ResolvedExpr> {
+        let (sym, rest) = self.resolve_prefix(path, loc)?;
+        self.value_from_symbol(sym, rest, loc)
+    }
+
+    fn resolve_prefix<'p>(
         &self,
-        segments: &[Located<String>],
-        item: Located<String>,
+        path: &'p [Located<String>],
+        loc: Loc,
+    ) -> Result<(SymbolId, &'p [Located<String>])> {
+        let (head, rest) = path
+            .split_first()
+            .unwrap_or_ice(loc, "a path must have at least one segment");
+        let sym = self.lookup(head)?;
+
+        let Symbol::Module { interface, .. } = &self.table.info[&sym].kind else {
+            return Ok((sym, rest));
+        };
+
+        let mut interface = interface.as_ref();
+        for (index, segment) in rest.iter().enumerate() {
+            if let Some(module) = interface.modules.get(&segment.node) {
+                interface = module.as_ref();
+                continue;
+            }
+            if let Some(&item) = interface.items.get(&segment.node) {
+                return Ok((item, &rest[index + 1..]));
+            }
+            return err!(
+                ErrorKind::InvalidIdentifier,
+                segment.loc,
+                format!(
+                    "`{}` is not a public item or submodule",
+                    display_path(&path[..=index + 1])
+                )
+            );
+        }
+
+        err!(
+            ErrorKind::UnsupportedExpr,
+            loc,
+            format!("Expected a value, found module `{}`", display_path(path))
+        )
+    }
+
+    fn value_from_symbol(
+        &self,
+        sym: SymbolId,
+        rest: &[Located<String>],
         loc: Loc,
     ) -> Result<ResolvedExpr> {
-        let (head, rest) = segments
-            .split_first()
-            .unwrap_or_ice(loc, "Path has no segments before item");
-
-        let sym = self.lookup(head)?;
-        match &self.info[&sym].kind {
-            Symbol::Module { path } => {
-                if !rest.is_empty() {
-                    unimplemented!("Nested module paths are unsupported");
+        match &self.table.info[&sym].kind {
+            Symbol::Function | Symbol::Param => {
+                let mut object = ResolvedExpr::Ident(sym).at(loc);
+                for field in rest {
+                    object = ResolvedExpr::Field {
+                        object: Box::new(object),
+                        field: field.clone(),
+                    }
+                    .at(loc.merge(field.loc));
                 }
-                Ok(ResolvedExpr::Path {
-                    module: path.clone(),
-                    item,
-                })
+                Ok(object.node)
             }
             Symbol::Enum => {
-                if !rest.is_empty() {
+                let Some((variant, extra)) = rest.split_first() else {
                     return err!(
                         ErrorKind::UnsupportedExpr,
-                        rest[0].loc,
+                        loc,
+                        format!(
+                            "Expected a value, found enum `{}`",
+                            self.table.names[sym].node
+                        )
+                    );
+                };
+                if !extra.is_empty() {
+                    return err!(
+                        ErrorKind::UnsupportedExpr,
+                        extra[0].loc,
                         "Nested enum paths are not supported"
                     );
                 }
-                let variant = self.lookup_member(sym, &item)?;
+                let variant = self.lookup_member(sym, variant)?;
                 Ok(ResolvedExpr::Ctor {
                     owner: sym,
                     variant,
                     tag: self.variant_tag(variant),
                 })
             }
-            Symbol::Param | Symbol::Function => {
-                let mut object = ResolvedExpr::Ident(sym).at(head.loc);
-                for field in rest {
-                    let field_loc = field.loc;
-                    object = ResolvedExpr::Field {
-                        object: Box::new(object),
-                        field: field.clone(),
-                    }
-                    .at(head.loc.merge(field_loc));
-                }
-                Ok(ResolvedExpr::Field {
-                    object: Box::new(object),
-                    field: item,
-                })
-            }
             other => err!(
                 ErrorKind::UnsupportedExpr,
-                head.loc,
+                loc,
                 format!(
-                    "Expected `{}` to be a value, module, or enum, found {}",
-                    head.node,
-                    other.describe()
+                    "Expected a value, found {} `{}`",
+                    other.describe(),
+                    self.table.names[sym].node
                 )
             ),
         }
     }
 
     fn variant_tag(&self, variant: SymbolId) -> u32 {
-        match &self.info[&variant].kind {
+        match &self.table.info[&variant].kind {
             Symbol::Variant { tag } => *tag,
             _ => unreachable!("enum members are variants"),
         }
@@ -462,9 +497,7 @@ impl Resolver<'_> {
             SourcePat::EmptyList => Pat::EmptyList,
             SourcePat::Lit(value) => Pat::Lit(value),
             SourcePat::Param(name) => Pat::Param(ids[&name]),
-            SourcePat::Ctor { segments, item } => {
-                self.resolve_ctor_pattern(&segments, &item, loc)?
-            }
+            SourcePat::Ctor { path } => self.resolve_ctor_pattern(&path, loc)?,
             SourcePat::Cons { x, xs } => Pat::Cons {
                 x: Box::new(self.apply_ids(*x, ids)?),
                 xs: Box::new(self.apply_ids(*xs, ids)?),
@@ -479,44 +512,49 @@ impl Resolver<'_> {
         Ok(node.at(loc))
     }
 
-    fn resolve_ctor_pattern(
-        &self,
-        segments: &[Located<String>],
-        item: &Located<String>,
-        loc: Loc,
-    ) -> Result<Pat> {
-        let Some((head, rest)) = segments.split_first() else {
+    fn resolve_ctor_pattern(&self, path: &[Located<String>], loc: Loc) -> Result<Pat> {
+        let Some(first) = path.first() else {
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                loc,
+                "a constructor pattern must have at least one segment"
+            );
+        };
+        if path.len() == 1 {
             return err!(
                 ErrorKind::UnsupportedExpr,
                 loc,
                 format!(
                     "Constructor pattern `{}` must be qualified with its enum, e.g. `Color.{}`",
-                    item.node, item.node
+                    first.node, first.node
+                )
+            );
+        }
+
+        let (owner, rest) = self.resolve_prefix(path, loc)?;
+        if !matches!(self.table.info[&owner].kind, Symbol::Enum) {
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                loc,
+                format!(
+                    "Expected `{}` to be an enum, found {}",
+                    display_path(&path[..path.len() - rest.len()]),
+                    self.table.info[&owner].kind.describe()
+                )
+            );
+        }
+        let [variant] = rest else {
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                rest.first().map_or(loc, |segment| segment.loc),
+                format!(
+                    "Expected a single variant after enum `{}`",
+                    self.table.names[owner].node
                 )
             );
         };
 
-        let owner = self.lookup(head)?;
-        if !matches!(self.info[&owner].kind, Symbol::Enum) {
-            return err!(
-                ErrorKind::UnsupportedExpr,
-                head.loc,
-                format!(
-                    "Expected `{}` to be an enum, found {}",
-                    head.node,
-                    self.info[&owner].kind.describe()
-                )
-            );
-        }
-        if !rest.is_empty() {
-            return err!(
-                ErrorKind::UnsupportedExpr,
-                rest[0].loc,
-                "Nested enum paths are not supported"
-            );
-        }
-
-        let variant = self.lookup_member(owner, item)?;
+        let variant = self.lookup_member(owner, variant)?;
         Ok(Pat::Ctor {
             owner,
             variant,
@@ -550,7 +588,7 @@ impl Resolver<'_> {
     fn bind_names(&mut self, names: Vec<Located<String>>) -> HashMap<String, SymbolId> {
         let mut ids = HashMap::with_capacity(names.len());
         for name in names {
-            let id = self.insert(name.node.clone(), Symbol::Param, name.loc, false);
+            let id = self.insert(name.node.clone(), Symbol::Param, name.loc);
             ids.insert(name.node, id);
         }
         ids
@@ -568,17 +606,9 @@ impl Resolver<'_> {
         out
     }
 
-    fn insert(&mut self, name: String, kind: Symbol, loc: Loc, public: bool) -> SymbolId {
+    fn insert(&mut self, name: String, kind: Symbol, loc: Loc) -> SymbolId {
         let scope = self.current;
-        let id = self.names.push(name.clone().at(loc));
-        self.info.insert(
-            id,
-            SymbolInfo {
-                kind,
-                public,
-                members: HashMap::new(),
-            },
-        );
+        let id = self.table.insert(name.clone(), kind, loc);
         self.scopes[scope].names.insert(name, id);
         id
     }
@@ -589,27 +619,19 @@ impl Resolver<'_> {
         name: &Located<String>,
         kind: Symbol,
     ) -> Result<SymbolId> {
-        if self.info[&owner].members.contains_key(&name.node) {
+        if self.table.info[&owner].members.contains_key(&name.node) {
             return err!(
                 ErrorKind::DuplicateName,
                 name.loc,
                 format!(
                     "`{}` is already defined in `{}`",
-                    name.node, self.names[owner].node
+                    name.node, self.table.names[owner].node
                 )
             );
         }
-        let public = self.info[&owner].public;
-        let id = self.names.push(name.node.clone().at(name.loc));
-        self.info.insert(
-            id,
-            SymbolInfo {
-                kind,
-                public,
-                members: HashMap::new(),
-            },
-        );
-        self.info
+        let id = self.table.insert(name.node.clone(), kind, name.loc);
+        self.table
+            .info
             .get_mut(&owner)
             .unwrap_or_ice(name.loc, "member owner was not hoisted correctly")
             .members
@@ -618,19 +640,72 @@ impl Resolver<'_> {
     }
 
     fn lookup_member(&self, owner: SymbolId, name: &Located<String>) -> Result<SymbolId> {
-        match self.info[&owner].members.get(&name.node).copied() {
+        match self.table.info[&owner].members.get(&name.node).copied() {
             Some(member) => Ok(member),
             None => err!(
                 ErrorKind::InvalidIdentifier,
                 name.loc,
-                format!("`{}` has no member `{}`", self.names[owner].node, name.node)
+                format!(
+                    "`{}` has no member `{}`",
+                    self.table.names[owner].node, name.node
+                )
             ),
         }
     }
 
-    fn define(&mut self, name: &Located<String>, kind: Symbol, public: bool) -> Result<SymbolId> {
+    fn import_glob(&mut self, interface: &ModuleInterface, public: bool, loc: Loc) -> Result<()> {
+        for (name, &sym) in &interface.items {
+            self.bind(name.clone().at(loc), sym)?;
+            if public {
+                self.interface.items.insert(name.clone(), sym);
+            }
+        }
+        for (name, module) in &interface.modules {
+            if let Some(existing) = self.scopes[self.current].get(name) {
+                let same = match &self.table.info[&existing].kind {
+                    Symbol::Module { interface } => Rc::ptr_eq(interface, module),
+                    _ => false,
+                };
+                if !same {
+                    return err!(
+                        ErrorKind::DuplicateName,
+                        loc,
+                        format!("`{name}` is already defined in this scope")
+                    );
+                }
+            } else {
+                self.define(
+                    &name.clone().at(loc),
+                    Symbol::Module {
+                        interface: module.clone(),
+                    },
+                )?;
+            }
+            if public {
+                self.interface.modules.insert(name.clone(), module.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(&mut self, name: Located<String>, sym: SymbolId) -> Result<()> {
         if let Some(existing) = self.scopes[self.current].get(&name.node) {
-            let hint = match (&self.info[&existing].kind, &kind) {
+            if existing == sym {
+                return Ok(());
+            }
+            return err!(
+                ErrorKind::DuplicateName,
+                name.loc,
+                format!("`{}` is already defined in this scope", name.node)
+            );
+        }
+        self.scopes[self.current].names.insert(name.node, sym);
+        Ok(())
+    }
+
+    fn define(&mut self, name: &Located<String>, kind: Symbol) -> Result<SymbolId> {
+        if let Some(existing) = self.scopes[self.current].get(&name.node) {
+            let hint = match (&self.table.info[&existing].kind, &kind) {
                 (Symbol::Function, Symbol::Function) => " (clauses of a function must be adjacent)",
                 _ => "",
             };
@@ -640,7 +715,7 @@ impl Resolver<'_> {
                 format!("`{}` is already defined in this scope{hint}", name.node)
             );
         }
-        Ok(self.insert(name.node.clone(), kind, name.loc, public))
+        Ok(self.insert(name.node.clone(), kind, name.loc))
     }
 
     fn lookup(&self, name: &Located<String>) -> Result<SymbolId> {
@@ -659,6 +734,32 @@ impl Resolver<'_> {
         )
     }
 
+    fn resolve_type_path(&self, path: &[Located<String>], loc: Loc) -> Result<SymbolId> {
+        let (sym, rest) = self.resolve_prefix(path, loc)?;
+        if let Some(extra) = rest.first() {
+            return err!(
+                ErrorKind::UnsupportedExpr,
+                extra.loc,
+                format!(
+                    "Unexpected `{}` after type `{}`",
+                    extra.node, self.table.names[sym].node
+                )
+            );
+        }
+        match self.table.info[&sym].kind {
+            Symbol::BuiltinType(_) | Symbol::Enum | Symbol::Struct => Ok(sym),
+            ref other => err!(
+                ErrorKind::InvalidIdentifier,
+                loc,
+                format!(
+                    "Expected a type, found {} `{}`",
+                    other.describe(),
+                    display_path(path)
+                )
+            ),
+        }
+    }
+
     fn resolve_type(
         &self,
         ty: Located<SourceType>,
@@ -666,20 +767,12 @@ impl Resolver<'_> {
     ) -> Result<Type> {
         let loc = ty.loc;
         match ty.node {
-            SourceType::Named(name) => {
-                let sym = self.lookup(&name)?;
-                match &self.info[&sym].kind {
+            SourceType::Named(path) => {
+                let sym = self.resolve_type_path(&path, loc)?;
+                match self.table.info[&sym].kind {
                     Symbol::BuiltinType(builtin) => Ok(builtin.to_type()),
                     Symbol::Enum | Symbol::Struct => Ok(Type::Named(sym)),
-                    other => err!(
-                        ErrorKind::InvalidIdentifier,
-                        loc,
-                        format!(
-                            "Expected a type, found {} `{}`",
-                            other.describe(),
-                            name.node
-                        )
-                    ),
+                    _ => unreachable!("resolve_type_path only returns types"),
                 }
             }
             SourceType::Unit => Ok(Type::Unit),
@@ -713,6 +806,13 @@ impl Resolver<'_> {
         let ret = self.resolve_type(sig.node.ret, &mut vars)?.at(ret_loc);
         Ok(Signature { params, ret }.at(loc))
     }
+}
+
+fn display_path(path: &[Located<String>]) -> String {
+    path.iter()
+        .map(|segment| segment.node.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn collect_binders(pat: &Located<SourcePat>) -> Result<Vec<Located<String>>> {

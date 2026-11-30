@@ -186,7 +186,6 @@ fn expr(f: &mut Formatter<'_>, s: &Symbols, e: &ResolvedExpr, prec: u8) -> fmt::
             writeln!(f)?;
             write!(f, "}}")
         }
-        ResolvedExpr::Path { module, item } => write!(f, "{}.{}", module.display(), item.node),
         ResolvedExpr::Ctor { owner, variant, .. } => {
             sym(f, s, *owner)?;
             write!(f, ".")?;

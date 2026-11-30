@@ -139,9 +139,6 @@ fn write_expr(
             writeln!(f)?;
             write!(f, "}}")?;
         }
-        TypedExprKind::Path { module, item } => {
-            write!(f, "{}.{}", module.display(), item.node)?;
-        }
     }
 
     write!(f, " : {}", expr.ty.display(syms))?;

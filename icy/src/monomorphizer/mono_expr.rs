@@ -1,5 +1,3 @@
-use std::{path::Path, rc::Rc};
-
 use crate::{
     model::{BinOp, Lit, Located, Pat, UnaryOp},
     monomorphizer::{MonoStmt, MonoType},
@@ -91,10 +89,6 @@ pub enum MonoExprKind {
     IsTag {
         expr: Box<Located<MonoExpr>>,
         tag: u32,
-    },
-    Path {
-        module: Rc<Path>,
-        item: Located<String>,
     },
 
     // intrinsics

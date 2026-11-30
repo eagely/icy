@@ -1,0 +1,31 @@
+use facade;
+use util.*;
+use facade.*;
+use all;
+use nest.hi.*;
+
+sum : facade.geometry.Point -> Int;
+sum p = p.x + p.y;
+
+isRed : facade.colors.Color -> Bool;
+isRed facade.colors.Color.Red = true;
+isRed _ = false;
+
+impure {
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+println (qux "haaaaa");
+  check "function import" (facade.math.util.double 21 == 42);
+  check "generic function import" (facade.math.util.twice facade.math.util.inc 20 == 22);
+  check "struct type import" (sum (facade.geometry.shift (facade.geometry.Point { x: 1, y: 2 }) 5) == 8);
+  check "enum type import" (facade.colors.name facade.colors.Color.Blue == 3);
+  check "enum pattern import" (isRed facade.colors.Color.Red);
+  check "enum pattern import false" (!(isRed facade.colors.Color.Green));
+  check "glob import" (double 21 == 42);
+  check "glob import generic" (twice inc 20 == 22);
+  check "glob import submodule" (math.util.inc 1 == 2);
+  check "glob re-export item" (all.double 21 == 42);
+  check "glob re-export struct" (sum (all.shift (all.Point { x: 1, y: 2 }) 5) == 8);
+  check "glob re-export enum" (all.name all.Color.Blue == 3);
+  check "glob re-export submodule" (all.math.util.inc 1 == 2);
+};

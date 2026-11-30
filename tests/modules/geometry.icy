@@ -1,0 +1,4 @@
+struct Point { x: Int, y: Int };
+
+shift : Point -> Int -> Point;
+shift p dx = Point { x: p.x + dx, y: p.y };

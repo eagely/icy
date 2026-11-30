@@ -3,7 +3,7 @@ use std::fmt::{self, Display, Formatter};
 
 #[derive(Debug, Clone)]
 pub enum SourceType {
-    Named(Located<String>),
+    Named(Vec<Located<String>>),
     Unit,
     Var(Located<String>),
     List(Box<Located<Self>>),
@@ -27,7 +27,16 @@ impl SourceType {
 impl Display for SourceType {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Named(name) | Self::Var(name) => write!(f, "{}", name.node),
+            Self::Named(path) => {
+                for (i, segment) in path.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ".")?;
+                    }
+                    write!(f, "{}", segment.node)?;
+                }
+                Ok(())
+            }
+            Self::Var(name) => write!(f, "{}", name.node),
             Self::Unit => write!(f, "()"),
             Self::List(elements) => write!(f, "[{}]", elements.node),
             Self::Arrow { param, ret } => match param.node {

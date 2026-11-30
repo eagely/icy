@@ -581,7 +581,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 Ok(self.force(thunk, ty, *loc))
             }
             MonoExprKind::Lambda { pattern, body } => self.codegen_lambda(pattern, body, ty, *loc),
-            MonoExprKind::Path { .. } => todo!(),
             MonoExprKind::Cons { head, tail } => self.codegen_cons_intrinsic(head, tail, *loc),
             MonoExprKind::Print { value, newline } => {
                 self.codegen_print_intrinsic(value, *newline, *loc)
@@ -2751,7 +2750,6 @@ fn collect_free_vars(
         MonoExprKind::Lit(_)
         | MonoExprKind::Instance(_)
         | MonoExprKind::Ctor { .. }
-        | MonoExprKind::Path { .. }
         | MonoExprKind::Readln => {}
         MonoExprKind::Unary { expr, .. }
         | MonoExprKind::IsNil(expr)

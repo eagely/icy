@@ -21,76 +21,68 @@ pub use typed_stmt::{TypedFunction, TypedStmt};
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _, Warning, WarningKind},
-    err, error,
+    err,
+    intrinsics::Intrinsic,
     model::{BinOp, Lit, Loc, Located, LocatedExt, Pat, Type, TypeDef, TypeDefs, TypeVar, UnaryOp},
     resolver::{
-        Resolved, ResolvedClause, ResolvedExpr, ResolvedFunction, ResolvedStmt, Signature,
-        SymbolId, Symbols,
+        ResolvedClause, ResolvedExpr, ResolvedFunction, ResolvedStmt, Signature, SymbolId, Symbols,
     },
 };
 use exhaustiveness::Ctor;
-use oxc_index::IndexVec;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     mem::take,
-    path::PathBuf,
     rc::Rc,
 };
 
 pub struct CheckResult {
     pub stmts: Result<Vec<Located<TypedStmt>>>,
-    pub exports: HashMap<String, Scheme>,
+    pub schemes: HashMap<SymbolId, Scheme>,
     pub warnings: Vec<Warning>,
-    pub type_defs: TypeDefs,
 }
 
 pub fn check(
-    resolved: Resolved,
-    symbols: &IndexVec<SymbolId, Located<String>>,
-    deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
+    stmts: Vec<Located<ResolvedStmt>>,
+    exports: &HashMap<String, SymbolId>,
+    symbols: &Symbols,
+    intrinsics: &HashMap<Intrinsic, SymbolId>,
+    schemes: &HashMap<SymbolId, Scheme>,
+    type_defs: &mut TypeDefs,
 ) -> CheckResult {
-    let Resolved {
-        private_symbols,
-        ast,
-        builtins,
-    } = resolved;
     let ctx = InferCtx::new();
-    let mut checker = Checker::new(TypeEnv::root(&builtins), ctx, deps, symbols);
-    checker.check(ast, symbols, &private_symbols)
+    let mut checker = Checker::new(TypeEnv::root(intrinsics, schemes), ctx, symbols, type_defs);
+    checker.check(stmts, exports)
 }
 
 struct Checker<'a> {
     env: Rc<RefCell<TypeEnv>>,
     ctx: InferCtx,
-    deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
     warnings: Vec<Warning>,
-    symbols: &'a IndexVec<SymbolId, Located<String>>,
-    type_defs: TypeDefs,
+    symbols: &'a Symbols,
+    type_defs: &'a mut TypeDefs,
 }
 
 impl<'a> Checker<'a> {
     fn new(
         env: Rc<RefCell<TypeEnv>>,
         ctx: InferCtx,
-        deps: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
-        symbols: &'a IndexVec<SymbolId, Located<String>>,
+        symbols: &'a Symbols,
+        type_defs: &'a mut TypeDefs,
     ) -> Self {
         Self {
             env,
             ctx,
-            deps,
             warnings: Vec::new(),
             symbols,
-            type_defs: TypeDefs::new(),
+            type_defs,
         }
     }
 
     fn check(
         &mut self,
         stmts: Vec<Located<ResolvedStmt>>,
-        symbols: &IndexVec<SymbolId, Located<String>>,
-        private: &HashSet<String>,
+        exports: &HashMap<String, SymbolId>,
     ) -> CheckResult {
         CheckResult {
             stmts: (|| {
@@ -105,24 +97,13 @@ impl<'a> Checker<'a> {
                 self.check_constraints()?;
                 Ok(stmts)
             })(),
-            exports: self.build_exports(symbols, private),
+            schemes: exports
+                .values()
+                .copied()
+                .filter_map(|sym| self.env.borrow().get(sym).map(|scheme| (sym, scheme)))
+                .collect(),
             warnings: take(&mut self.warnings),
-            type_defs: take(&mut self.type_defs),
         }
-    }
-
-    fn build_exports(
-        &self,
-        symbols: &IndexVec<SymbolId, Located<String>>,
-        private: &HashSet<String>,
-    ) -> HashMap<String, Scheme> {
-        take(&mut self.env.borrow_mut().bindings)
-            .into_iter()
-            .filter_map(|(sym, scheme)| {
-                let name = &symbols[sym].node;
-                (!private.contains(name)).then(|| (name.clone(), scheme))
-            })
-            .collect()
     }
 
     fn hoist(&mut self, stmts: &[Located<ResolvedStmt>]) {
@@ -355,7 +336,7 @@ impl<'a> Checker<'a> {
         let first_type = types[0].zonk();
         let rest_types = &types[1..];
 
-        match Ctor::of(&first_type, &self.type_defs, self.symbols) {
+        match Ctor::of(&first_type, self.type_defs, self.symbols) {
             None => {
                 let default_rows: Vec<Vec<Pat>> = rows
                     .iter()
@@ -855,25 +836,6 @@ impl<'a> Checker<'a> {
                 self.env = parent_env;
                 let ty = result.node.ty.zonk();
                 (TypedExprKind::Block { stmts, result }, ty)
-            }
-            ResolvedExpr::Path { module, item } => {
-                let exports = self
-                    .deps
-                    .get(&module)
-                    .cloned()
-                    .unwrap_or_ice_with(expr.loc, || {
-                        format!("module {module:?} not found in deps")
-                    });
-                let scheme = exports.get(&item.node).ok_or_else(|| {
-                    error!(
-                        ErrorKind::ModuleNotFound,
-                        item.loc,
-                        format!("No `{}` exported from module {module:?}", item.node)
-                    )
-                })?;
-                let bound = self.instantiate(scheme);
-                let ty = self.verify_purity(bound, &item.node, expr.loc)?;
-                (TypedExprKind::Path { module, item }, ty)
             }
         };
         Ok(TypedExpr::new(kind, ty).at(expr.loc))

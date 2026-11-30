@@ -1,0 +1,6 @@
+double x = x * 2;
+
+twice : (a -> a) -> a -> a;
+twice f x = f (f x);
+
+inc x = x + 1;

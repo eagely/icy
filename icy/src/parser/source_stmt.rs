@@ -26,7 +26,7 @@ pub enum SourceStmt {
     },
     Use {
         path: Located<PathBuf>,
-        name: Located<String>,
+        name: Option<Located<String>>,
         public: bool,
     },
 }

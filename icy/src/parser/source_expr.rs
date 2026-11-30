@@ -32,7 +32,7 @@ pub enum SourceExpr {
         elements: Vec<Located<Self>>,
     },
     StructLit {
-        name: Located<String>,
+        path: Vec<Located<String>>,
         fields: Vec<(Located<String>, Located<Self>)>,
     },
     Block {
@@ -40,7 +40,6 @@ pub enum SourceExpr {
         result: Box<Located<Self>>,
     },
     Path {
-        segments: Vec<Located<String>>,
-        item: Located<String>,
+        path: Vec<Located<String>>,
     },
 }

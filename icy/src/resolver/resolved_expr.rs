@@ -2,7 +2,6 @@ use crate::{
     model::{BinOp, Lit, Located, Pat, UnaryOp},
     resolver::{ResolvedStmt, SymbolId},
 };
-use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub enum ResolvedExpr {
@@ -49,9 +48,5 @@ pub enum ResolvedExpr {
     Block {
         stmts: Vec<Located<ResolvedStmt>>,
         result: Box<Located<Self>>,
-    },
-    Path {
-        module: PathBuf,
-        item: Located<String>,
     },
 }

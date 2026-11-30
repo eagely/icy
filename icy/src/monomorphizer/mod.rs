@@ -368,7 +368,6 @@ impl<'a> Monomorphizer<'a> {
                 expr: Box::new(self.rewrite_expr(*expr, subst)),
                 tag,
             },
-            CirExprKind::Path { module, item } => MonoExprKind::Path { module, item },
             CirExprKind::LetIn {
                 let_sym,
                 let_value,
@@ -624,7 +623,6 @@ impl TemplateSplitter {
             | CirExprKind::Ident(_)
             | CirExprKind::Param(_)
             | CirExprKind::Ctor { .. }
-            | CirExprKind::Path { .. }
             | CirExprKind::Readln) => kind,
         };
 

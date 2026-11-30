@@ -1,16 +1,15 @@
 use crate::{
     checker::{self, Scheme},
-    cir,
+    cir::{self, CirStmt},
     codegen::{self, compile_to_executable},
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _},
     err, error, lexer,
     model::{Loc, Located, Stage, TypeDefs},
-    monomorphizer::{self, MonoStmt},
+    monomorphizer,
     parser::{self, SourceStmt},
-    resolver::{self, SymbolId},
+    resolver::{self, ModuleInterface, SymbolId, SymbolTable},
 };
 use inkwell::context::Context;
-use oxc_index::IndexVec;
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
@@ -20,29 +19,26 @@ use std::{
 };
 
 pub struct Modules {
-    type_exports: HashMap<PathBuf, Rc<HashMap<String, Scheme>>>,
+    interfaces: HashMap<PathBuf, Rc<ModuleInterface>>,
     in_progress: HashSet<PathBuf>,
-    symbols: IndexVec<SymbolId, Located<String>>,
+    table: SymbolTable,
+    schemes: HashMap<SymbolId, Scheme>,
     type_defs: TypeDefs,
-    program: Vec<Located<MonoStmt>>,
+    cir: Vec<Located<CirStmt>>,
     cwd: PathBuf,
     dump_mask: u8,
     quiet: bool,
 }
 
-#[derive(Debug)]
-pub struct ModuleResult {
-    type_exports: Rc<HashMap<String, Scheme>>,
-}
-
 impl Modules {
     pub fn new(dump_mask: u8, quiet: bool) -> Self {
         Self {
-            type_exports: HashMap::new(),
+            interfaces: HashMap::new(),
             in_progress: HashSet::new(),
-            symbols: IndexVec::new(),
+            table: SymbolTable::new(),
+            schemes: HashMap::new(),
             type_defs: TypeDefs::new(),
-            program: Vec::new(),
+            cir: Vec::new(),
             cwd: std::env::current_dir()
                 .and_then(canonicalize)
                 .unwrap_or_default(),
@@ -54,13 +50,32 @@ impl Modules {
     pub fn compile(mut self, entry: &Path, out_dir: &Path) -> Result<PathBuf> {
         self.load(entry, Loc::zero())?;
 
+        let display = self.display_path(entry).to_path_buf();
+        let dump_mono = self.dumping(Stage::Mono);
+        let Self {
+            table,
+            type_defs,
+            cir,
+            ..
+        } = self;
+
+        let mono_stmts = monomorphizer::monomorphize(cir, &table.intrinsics);
+        if dump_mono {
+            let mut out = String::new();
+            Stage::Mono.section(&mut out, &display);
+            for s in &mono_stmts {
+                write!(out, "{}", monomorphizer::Pretty(&s.node, &table.names)).unwrap();
+            }
+            eprint!("{out}");
+        }
+
         let llvm_ctx = Context::create();
         let module = codegen::codegen(
             &llvm_ctx,
             "icy_module",
-            &self.symbols,
-            &self.type_defs,
-            self.program,
+            &table.names,
+            &type_defs,
+            mono_stmts,
         )?;
 
         module.verify().unwrap_or_ice(
@@ -96,16 +111,14 @@ impl Modules {
         }
     }
 
-    pub fn load(&mut self, path: &Path, loc: Loc) -> Result<ModuleResult> {
+    fn load(&mut self, path: &Path, loc: Loc) -> Result<Rc<ModuleInterface>> {
         let canonical_entry = self.resolve_path(&self.cwd, path, loc)?;
         self.load_canonical(&canonical_entry, loc)
     }
 
-    fn load_canonical(&mut self, path: &Path, loc: Loc) -> Result<ModuleResult> {
-        if let Some(type_exports) = self.type_exports.get(path) {
-            return Ok(ModuleResult {
-                type_exports: type_exports.clone(),
-            });
+    fn load_canonical(&mut self, path: &Path, loc: Loc) -> Result<Rc<ModuleInterface>> {
+        if let Some(interface) = self.interfaces.get(path) {
+            return Ok(interface.clone());
         }
         if !self.in_progress.insert(path.to_path_buf()) {
             return err!(
@@ -125,7 +138,12 @@ impl Modules {
         result
     }
 
-    fn load_inner(&mut self, path: &Path, loc: Loc, out: &mut String) -> Result<ModuleResult> {
+    fn load_inner(
+        &mut self,
+        path: &Path,
+        loc: Loc,
+        out: &mut String,
+    ) -> Result<Rc<ModuleInterface>> {
         let source = read_to_string(path).map_err(|e| {
             error!(
                 ErrorKind::ModuleReadError,
@@ -147,66 +165,62 @@ impl Modules {
             }
         }
 
-        let mut type_deps = HashMap::new();
+        let mut imports = HashMap::new();
         for stmt in &mut ast {
             if let SourceStmt::Use {
-                path,
-                name: _,
-                public: _,
+                path: import_path, ..
             } = &mut stmt.node
             {
-                let canon = self.resolve_path(base, &path.node, path.loc)?;
-                let dep = self.load_canonical(&canon, path.loc)?;
-                type_deps.insert(canon.clone(), dep.type_exports);
-                path.node = canon;
+                let canon = self.resolve_path(base, &import_path.node, import_path.loc)?;
+                let interface = self.load_canonical(&canon, import_path.loc)?;
+                imports.insert(canon.clone(), interface);
+                import_path.node = canon;
             }
         }
 
-        let resolved = resolver::resolve(ast, &mut self.symbols)?;
-        let intrinsics = resolved.intrinsics();
+        let resolved = resolver::resolve(ast, &mut self.table, &imports)?;
         if self.dumping(Stage::Resolver) {
             Stage::Resolver.section(out, self.display_path(path));
             for s in &resolved.ast {
-                write!(out, "{}", resolver::Pretty(&s.node, &self.symbols)).unwrap();
+                write!(out, "{}", resolver::Pretty(&s.node, &self.table.names)).unwrap();
             }
         }
 
-        let check_result = checker::check(resolved, &self.symbols, type_deps);
+        let interface = Rc::new(resolved.interface);
+        let check_result = checker::check(
+            resolved.ast,
+            &interface.items,
+            &self.table.names,
+            &self.table.intrinsics,
+            &self.schemes,
+            &mut self.type_defs,
+        );
         if !self.quiet {
             for w in &check_result.warnings {
                 writeln!(out, "{w}").unwrap();
             }
         }
-        let type_exports = Rc::new(check_result.exports);
-        self.type_defs.extend(check_result.type_defs);
         let typed_ast = check_result.stmts?;
+        self.schemes.extend(check_result.schemes);
         if self.dumping(Stage::Checker) {
             Stage::Checker.section(out, self.display_path(path));
             for s in &typed_ast {
-                write!(out, "{}", checker::Pretty(&s.node, &self.symbols)).unwrap();
+                write!(out, "{}", checker::Pretty(&s.node, &self.table.names)).unwrap();
             }
         }
 
-        let cir_stmts = cir::lower(typed_ast, &self.symbols);
+        let cir_stmts = cir::lower(typed_ast, &self.table.names);
         if self.dumping(Stage::Core) {
             Stage::Core.section(out, self.display_path(path));
             for s in &cir_stmts {
-                write!(out, "{}", cir::Pretty(&s.node, &self.symbols)).unwrap();
+                write!(out, "{}", cir::Pretty(&s.node, &self.table.names)).unwrap();
             }
         }
 
-        let mono_stmts = monomorphizer::monomorphize(cir_stmts, &intrinsics);
-        if self.dumping(Stage::Mono) {
-            Stage::Mono.section(out, self.display_path(path));
-            for s in &mono_stmts {
-                write!(out, "{}", monomorphizer::Pretty(&s.node, &self.symbols)).unwrap();
-            }
-        }
-
-        self.program.extend(mono_stmts);
-        self.type_exports
-            .insert(path.to_path_buf(), type_exports.clone());
-        Ok(ModuleResult { type_exports })
+        self.cir.extend(cir_stmts);
+        self.interfaces
+            .insert(path.to_path_buf(), interface.clone());
+        Ok(interface)
     }
 
     fn dumping(&self, stage: Stage) -> bool {

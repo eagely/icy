@@ -3,7 +3,6 @@ use crate::{
     model::{BinOp, Lit, Located, Pat, Type, UnaryOp},
     resolver::SymbolId,
 };
-use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct TypedExpr {
@@ -52,10 +51,6 @@ pub enum TypedExprKind {
     Block {
         stmts: Vec<Located<TypedStmt>>,
         result: Box<Located<TypedExpr>>,
-    },
-    Path {
-        module: PathBuf,
-        item: Located<String>,
     },
 }
 

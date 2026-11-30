@@ -9,8 +9,7 @@ pub enum SourcePat {
         xs: Box<Located<Self>>,
     },
     Ctor {
-        segments: Vec<Located<String>>,
-        item: Located<String>,
+        path: Vec<Located<String>>,
     },
     Group {
         patterns: Vec<Located<Self>>,

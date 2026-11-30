@@ -1,7 +1,20 @@
-use crate::parser::{SourceExpr, SourcePat, SourceStmt};
+use crate::{
+    model::Located,
+    parser::{SourceExpr, SourcePat, SourceStmt},
+};
 use std::fmt::{self, Display, Formatter};
 
 pub struct Pretty<'a, T>(pub &'a T);
+
+fn write_path(f: &mut Formatter<'_>, segments: &[Located<String>]) -> fmt::Result {
+    for (i, segment) in segments.iter().enumerate() {
+        if i > 0 {
+            write!(f, ".")?;
+        }
+        write!(f, "{}", segment.node)?;
+    }
+    Ok(())
+}
 
 fn stmt(f: &mut Formatter<'_>, st: &SourceStmt, depth: usize) -> fmt::Result {
     let pad = "  ".repeat(depth);
@@ -19,11 +32,11 @@ fn stmt(f: &mut Formatter<'_>, st: &SourceStmt, depth: usize) -> fmt::Result {
             writeln!(f, "{pad}}}")
         }
         SourceStmt::Use { path, name, public } => {
+            let name = name.as_ref().map_or("*", |name| name.node.as_str());
             writeln!(
                 f,
-                "{pad}{}use {} ({})",
+                "{pad}{}use {name} ({})",
                 if *public { "pub " } else { "" },
-                name.node,
                 path.node.display()
             )
         }
@@ -81,8 +94,9 @@ fn expr(f: &mut Formatter<'_>, e: &SourceExpr, prec: u8) -> fmt::Result {
             }
             write!(f, "]")
         }
-        SourceExpr::StructLit { name, fields } => {
-            write!(f, "{} {{", name.node)?;
+        SourceExpr::StructLit { path, fields } => {
+            write_path(f, path)?;
+            write!(f, " {{")?;
             for (i, (field, value)) in fields.iter().enumerate() {
                 write!(f, "{}{}: ", if i == 0 { " " } else { ", " }, field.node)?;
                 expr(f, &value.node, 0)?;
@@ -179,12 +193,7 @@ fn expr(f: &mut Formatter<'_>, e: &SourceExpr, prec: u8) -> fmt::Result {
             writeln!(f)?;
             write!(f, "}}")
         }
-        SourceExpr::Path { segments, item } => {
-            for s in segments {
-                write!(f, "{}.", s.node)?;
-            }
-            write!(f, "{}", item.node)
-        }
+        SourceExpr::Path { path } => write_path(f, path),
     }
 }
 
@@ -194,12 +203,7 @@ fn pat(f: &mut Formatter<'_>, p: &SourcePat, atom: bool) -> fmt::Result {
         SourcePat::EmptyList => write!(f, "[]"),
         SourcePat::Lit(l) => write!(f, "{l}"),
         SourcePat::Param(name) => write!(f, "{name}"),
-        SourcePat::Ctor { segments, item } => {
-            for s in segments {
-                write!(f, "{}.", s.node)?;
-            }
-            write!(f, "{}", item.node)
-        }
+        SourcePat::Ctor { path } => write_path(f, path),
         SourcePat::Cons { x, xs } => {
             if atom {
                 write!(f, "(")?;

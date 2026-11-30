@@ -213,20 +213,36 @@ impl Parser {
 
         let mut path = PathBuf::from(".");
         let first = self.current_or_eof()?.try_lower_ident()?;
-        let mut name = first;
-        path.push(&name.node);
+        let mut end = first.loc;
+        path.push(&first.node);
         self.advance();
 
+        let mut name = Some(first);
         while self.current_is(TokenKind::Dot) {
             self.advance();
-            let next = self.current_or_eof()?;
-            name = next.try_lower_ident()?;
-            path.push(&name.node);
+            if self.current_is(TokenKind::Star) {
+                name = None;
+                end = self.current_loc()?;
+                self.advance();
+                break;
+            }
+            let segment = self.current_or_eof()?.try_lower_ident()?;
+            end = segment.loc;
+            path.push(&segment.node);
+            name = Some(segment);
             self.advance();
         }
 
+        if name.is_none() && self.current_is(TokenKind::Dot) {
+            return err!(
+                ErrorKind::ExpectedIdentifier,
+                self.current_loc()?,
+                "`*` must be the final segment of a `use` path"
+            );
+        }
+
         path.set_extension("icy");
-        let loc = loc.merge(name.loc);
+        let loc = loc.merge(end);
 
         Ok(SourceStmt::Use {
             path: Located { node: path, loc },
@@ -401,11 +417,17 @@ impl Parser {
         let ty = match token.node {
             Token::LowerIdent(name) => {
                 self.advance();
+                if self.current_is(TokenKind::Dot) {
+                    return self.parse_named_type_path(name.at(loc), loc);
+                }
                 SourceType::Var(name.at(loc))
             }
             Token::UpperIdent(name) => {
                 self.advance();
-                SourceType::Named(name.at(loc))
+                if self.current_is(TokenKind::Dot) {
+                    return self.parse_named_type_path(name.at(loc), loc);
+                }
+                SourceType::Named(vec![name.at(loc)])
             }
             Token::LeftBracket => {
                 self.advance();
@@ -437,6 +459,27 @@ impl Parser {
         Ok(ty.at(loc))
     }
 
+    fn parse_named_type_path(
+        &mut self,
+        first: Located<String>,
+        loc: Loc,
+    ) -> Result<Located<SourceType>> {
+        let (path, last_is_upper) = self.parse_path_segments(first)?;
+        let last = path
+            .last()
+            .unwrap_or_ice(loc, "a named type path must have at least one segment");
+        if !last_is_upper {
+            return err!(
+                ErrorKind::ExpectedUpperIdentifier,
+                last.loc,
+                "a type path must end with a type name, not a module name"
+            );
+        }
+
+        let end = last.loc;
+        Ok(SourceType::Named(path).at(loc.merge(end)))
+    }
+
     fn parse_pattern(&mut self) -> Result<Located<SourcePat>> {
         let first = self.parse_pattern_atom()?;
         if !self.current_is(TokenKind::Pipe) {
@@ -461,23 +504,14 @@ impl Parser {
             }
             Token::LowerIdent(name) => {
                 self.advance();
+                if self.current_is(TokenKind::Dot) {
+                    return self.parse_ctor_pattern(name.at(c.loc), c.loc);
+                }
                 Ok(SourcePat::Param(name).at(c.loc))
             }
             Token::UpperIdent(name) => {
                 self.advance();
-                let loc = c.loc;
-                let mut segments = vec![name.at(loc)];
-                while self.current_is(TokenKind::Dot) {
-                    self.advance();
-                    let next = self.current_or_eof()?.try_ident()?;
-                    self.advance();
-                    segments.push(next);
-                }
-                let item = segments
-                    .pop()
-                    .unwrap_or_ice(loc, "there should always be at least one item in segments");
-                let loc = loc.merge(item.loc);
-                Ok(SourcePat::Ctor { segments, item }.at(loc))
+                self.parse_ctor_pattern(name.at(c.loc), c.loc)
             }
             Token::Lit(value) => {
                 self.advance();
@@ -500,6 +534,19 @@ impl Parser {
             }
             _ => err!(ErrorKind::NotAPattern, c.loc),
         }
+    }
+
+    fn parse_ctor_pattern(
+        &mut self,
+        first: Located<String>,
+        loc: Loc,
+    ) -> Result<Located<SourcePat>> {
+        let (path, _) = self.parse_path_segments(first)?;
+        let last = path
+            .last()
+            .unwrap_or_ice(loc, "a constructor pattern must have at least one segment");
+        let end = last.loc;
+        Ok(SourcePat::Ctor { path }.at(loc.merge(end)))
     }
 
     fn current_is_cons_pattern(&self) -> bool {
@@ -574,27 +621,43 @@ impl Parser {
         Ok(curried)
     }
 
-    fn parse_path(&mut self, first: Located<String>) -> Result<Located<SourceExpr>> {
-        let loc = first.loc;
-        let mut segments = vec![first];
-
+    fn parse_path_segments(
+        &mut self,
+        first: Located<String>,
+    ) -> Result<(Vec<Located<String>>, bool)> {
+        let mut path = vec![first];
+        let mut last_is_upper = false;
         while self.current_is(TokenKind::Dot) {
             self.advance();
-            let next = self.current_or_eof()?.try_ident()?;
+            let token = self.current_or_eof()?;
+            last_is_upper = matches!(token.node, Token::UpperIdent(_));
+            let segment = token.try_ident()?;
             self.advance();
-            segments.push(next);
+            path.push(segment);
         }
-
-        let item = segments
-            .pop()
-            .unwrap_or_ice(loc, "there should always be at least one item in segments");
-        let loc = loc.merge(item.loc);
-
-        Ok(SourceExpr::Path { segments, item }.at(loc))
+        Ok((path, last_is_upper))
     }
 
-    fn parse_struct_lit(&mut self, name: Located<String>) -> Result<Located<SourceExpr>> {
-        let loc = name.loc;
+    fn parse_path_or_struct_lit(&mut self, first: Located<String>) -> Result<Located<SourceExpr>> {
+        let loc = first.loc;
+        let (path, last_is_upper) = self.parse_path_segments(first)?;
+        let last = path
+            .last()
+            .unwrap_or_ice(loc, "a path must have at least one segment");
+        let loc = loc.merge(last.loc);
+
+        if last_is_upper && self.current_is(TokenKind::LeftBrace) {
+            self.parse_struct_lit(path, loc)
+        } else {
+            Ok(SourceExpr::Path { path }.at(loc))
+        }
+    }
+
+    fn parse_struct_lit(
+        &mut self,
+        path: Vec<Located<String>>,
+        loc: Loc,
+    ) -> Result<Located<SourceExpr>> {
         try_consume!(self, TokenKind::LeftBrace);
 
         let mut fields = Vec::new();
@@ -615,7 +678,7 @@ impl Parser {
         let loc = loc.merge(self.current_loc()?);
         try_consume!(self, TokenKind::RightBrace);
 
-        Ok(SourceExpr::StructLit { name, fields }.at(loc))
+        Ok(SourceExpr::StructLit { path, fields }.at(loc))
     }
 
     fn parse_expr(&mut self, precedence: Precedence) -> Result<Located<SourceExpr>> {
@@ -681,7 +744,7 @@ impl Parser {
             Token::LowerIdent(name) => {
                 self.advance();
                 if self.current_is(TokenKind::Dot) {
-                    self.parse_path(name.at(token.loc))
+                    self.parse_path_or_struct_lit(name.at(token.loc))
                 } else {
                     Ok(SourceExpr::Ident(name).at(token.loc))
                 }
@@ -689,9 +752,9 @@ impl Parser {
             Token::UpperIdent(name) => {
                 self.advance();
                 if self.current_is(TokenKind::Dot) {
-                    self.parse_path(name.at(token.loc))
+                    self.parse_path_or_struct_lit(name.at(token.loc))
                 } else if self.current_is(TokenKind::LeftBrace) {
-                    self.parse_struct_lit(name.at(token.loc))
+                    self.parse_struct_lit(vec![name.at(token.loc)], token.loc)
                 } else {
                     Ok(SourceExpr::Ident(name).at(token.loc))
                 }
