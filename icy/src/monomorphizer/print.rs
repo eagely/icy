@@ -214,10 +214,40 @@ fn write_expr(
             write_expr(f, syms, &value.node, depth, 1)?;
         }
         MonoExprKind::Readln => write!(f, "readln")?,
+        MonoExprKind::Readfile(path) => {
+            write!(f, "readfile ")?;
+            write_expr(f, syms, &path.node, depth, 1)?;
+        }
         MonoExprKind::Sleep { seconds } => {
             write!(f, "sleep(")?;
             write_expr(f, syms, &seconds.node, depth, 1)?;
             write!(f, ")")?;
+        }
+        MonoExprKind::Len(value) => {
+            write!(f, "strlen ")?;
+            write_expr(f, syms, &value.node, depth, 1)?;
+        }
+        MonoExprKind::Slice { value, start, end } => {
+            write!(f, "strslice ")?;
+            write_expr(f, syms, &value.node, depth, 1)?;
+            write!(f, " ")?;
+            write_expr(f, syms, &start.node, depth, 1)?;
+            write!(f, " ")?;
+            write_expr(f, syms, &end.node, depth, 1)?;
+        }
+        MonoExprKind::Split { value, delim } => {
+            write!(f, "split ")?;
+            write_expr(f, syms, &value.node, depth, 1)?;
+            write!(f, " ")?;
+            write_expr(f, syms, &delim.node, depth, 1)?;
+        }
+        MonoExprKind::StrToInt(value) => {
+            write!(f, "str_to_int ")?;
+            write_expr(f, syms, &value.node, depth, 1)?;
+        }
+        MonoExprKind::IntToStr(value) => {
+            write!(f, "int_to_str ")?;
+            write_expr(f, syms, &value.node, depth, 1)?;
         }
     }
 

@@ -206,7 +206,7 @@ impl<'a> Checker<'a> {
 
         let (mine, rest) = take(&mut self.ctx.constraints).into_iter().partition(|c| {
             let v = match &c.node {
-                Constraint::Addable(v) | Constraint::Numeric(v) => v,
+                Constraint::Addable(v) | Constraint::Numeric(v) | Constraint::Sized(v) => v,
             };
             matches!(Type::Var(v.clone()).zonk(), Type::Var(resolved) if vars.contains(&resolved))
         });
@@ -227,14 +227,17 @@ impl<'a> Checker<'a> {
             .collect();
         for c in &scheme.constraints {
             let fresh = match &c.node {
-                Constraint::Addable(v) | Constraint::Numeric(v) => match mapping.get(v) {
-                    Some(Type::Var(fresh)) => fresh.clone(),
-                    _ => continue,
-                },
+                Constraint::Addable(v) | Constraint::Numeric(v) | Constraint::Sized(v) => {
+                    match mapping.get(v) {
+                        Some(Type::Var(fresh)) => fresh.clone(),
+                        _ => continue,
+                    }
+                }
             };
             let new_c = match &c.node {
                 Constraint::Addable(_) => Constraint::Addable(fresh),
                 Constraint::Numeric(_) => Constraint::Numeric(fresh),
+                Constraint::Sized(_) => Constraint::Sized(fresh),
             };
             self.ctx.constraints.push(new_c.at(c.loc));
         }
@@ -277,6 +280,24 @@ impl<'a> Checker<'a> {
                             c.loc,
                             format!(
                                 "Incorrect types for numeric operator, expected Float or Int, found {}",
+                                other.display(self.symbols)
+                            )
+                        );
+                    }
+                },
+                Constraint::Sized(v) => match Type::Var(v).zonk() {
+                    Type::Str | Type::List { .. } => {}
+                    Type::Var(_) => self.warnings.push(Warning::with_help(
+                        WarningKind::UnusedGeneric,
+                        c.loc,
+                        "Ambiguous type for `len`/`slice`, expected Str or List, found an unresolved generic type",
+                    )),
+                    other => {
+                        return err!(
+                            ErrorKind::TypeMismatch,
+                            c.loc,
+                            format!(
+                                "Incorrect type for `len`/`slice`, expected Str or List, found {}",
                                 other.display(self.symbols)
                             )
                         );

@@ -273,8 +273,8 @@ impl Lexer {
     }
 
     fn consume_string(&mut self) -> Result<Token> {
-        let start = self.index + 1;
         let (start_row, start_col) = self.pos();
+        let mut value = String::new();
 
         while let Some(c) = self.next(1) {
             self.advance();
@@ -282,8 +282,27 @@ impl Lexer {
                 self.row += 1;
                 self.bol = self.index + 1;
             }
-            if c == '"' {
-                return Ok(Token::Lit(Lit::Str(self.slice(start, self.index))));
+            match c {
+                '"' => return Ok(Token::Lit(Lit::Str(value))),
+                '\\' => {
+                    let escaped = self.next(1);
+                    if escaped.is_some() {
+                        self.advance();
+                    }
+                    match escaped {
+                        Some('n') => value.push('\n'),
+                        Some('t') => value.push('\t'),
+                        Some('r') => value.push('\r'),
+                        Some('"') => value.push('"'),
+                        Some('\\') => value.push('\\'),
+                        Some(other) => {
+                            value.push('\\');
+                            value.push(other);
+                        }
+                        None => value.push('\\'),
+                    }
+                }
+                other => value.push(other),
             }
         }
 

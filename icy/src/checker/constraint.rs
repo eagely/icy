@@ -4,4 +4,5 @@ use crate::model::TypeVar;
 pub enum Constraint {
     Addable(TypeVar),
     Numeric(TypeVar),
+    Sized(TypeVar),
 }

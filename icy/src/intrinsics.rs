@@ -1,5 +1,5 @@
 use crate::{
-    checker::{GenericSignature, Scheme},
+    checker::{Constraint, GenericSignature, Scheme},
     cir::{CirExpr, CirExprKind},
     model::{Loc, Located, LocatedExt as _, Type, TypeVar},
 };
@@ -14,7 +14,13 @@ pub enum Intrinsic {
     Print,
     Println,
     Readln,
+    Readfile,
     Sleep,
+    Len,
+    Slice,
+    Split,
+    StrToInt,
+    IntToStr,
 }
 
 pub struct IntrinsicDefinition {
@@ -28,7 +34,13 @@ impl Intrinsic {
         Self::Print,
         Self::Println,
         Self::Readln,
+        Self::Readfile,
         Self::Sleep,
+        Self::Len,
+        Self::Slice,
+        Self::Split,
+        Self::StrToInt,
+        Self::IntToStr,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -37,7 +49,13 @@ impl Intrinsic {
             Self::Print => "print",
             Self::Println => "println",
             Self::Readln => "readln",
+            Self::Readfile => "readfile",
             Self::Sleep => "sleep",
+            Self::Len => "len",
+            Self::Slice => "slice",
+            Self::Split => "split",
+            Self::StrToInt => "str_to_int",
+            Self::IntToStr => "int_to_str",
         }
     }
 
@@ -75,6 +93,15 @@ impl Intrinsic {
                     ret: Box::new(Type::Str),
                 },
             ),
+            Self::Readfile => (
+                vec![],
+                Type::Arrow {
+                    param: Box::new(Type::Str),
+                    ret: Box::new(Type::Action {
+                        ret: Box::new(Type::Str),
+                    }),
+                },
+            ),
             Self::Sleep => (
                 vec![],
                 Type::Arrow {
@@ -84,11 +111,65 @@ impl Intrinsic {
                     }),
                 },
             ),
+            Self::Len => {
+                let element = TypeVar::fresh();
+                let ty = Type::Arrow {
+                    param: Box::new(Type::Var(element.clone())),
+                    ret: Box::new(Type::Int),
+                };
+                (vec![element], ty)
+            }
+            Self::Slice => {
+                let element = TypeVar::fresh();
+                let element_type = Type::Var(element.clone());
+                let ty = Type::Arrow {
+                    param: Box::new(element_type.clone()),
+                    ret: Box::new(Type::Arrow {
+                        param: Box::new(Type::Int),
+                        ret: Box::new(Type::Arrow {
+                            param: Box::new(Type::Int),
+                            ret: Box::new(element_type),
+                        }),
+                    }),
+                };
+                (vec![element], ty)
+            }
+            Self::Split => (
+                vec![],
+                Type::Arrow {
+                    param: Box::new(Type::Str),
+                    ret: Box::new(Type::Arrow {
+                        param: Box::new(Type::Str),
+                        ret: Box::new(Type::List {
+                            elements: Box::new(Type::Str),
+                        }),
+                    }),
+                },
+            ),
+            Self::StrToInt => (
+                vec![],
+                Type::Arrow {
+                    param: Box::new(Type::Str),
+                    ret: Box::new(Type::Int),
+                },
+            ),
+            Self::IntToStr => (
+                vec![],
+                Type::Arrow {
+                    param: Box::new(Type::Int),
+                    ret: Box::new(Type::Str),
+                },
+            ),
+        };
+
+        let constraints = match self {
+            Self::Len | Self::Slice => vec![Constraint::Sized(vars[0].clone()).at(Loc::zero())],
+            _ => Vec::new(),
         };
 
         Scheme {
             vars,
-            constraints: Vec::new(),
+            constraints,
             ty,
         }
     }
@@ -122,6 +203,10 @@ impl Intrinsic {
                 .at(loc)
             }
             Self::Readln => CirExpr::new(CirExprKind::Readln, signature.ret.clone()).at(loc),
+            Self::Readfile => {
+                let path = CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                CirExpr::new(CirExprKind::Readfile(Box::new(path)), signature.ret.clone()).at(loc)
+            }
             Self::Sleep => {
                 let seconds =
                     CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
@@ -129,6 +214,59 @@ impl Intrinsic {
                     CirExprKind::Sleep {
                         seconds: Box::new(seconds),
                     },
+                    signature.ret.clone(),
+                )
+                .at(loc)
+            }
+            Self::Len => {
+                let value =
+                    CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                CirExpr::new(CirExprKind::Len(Box::new(value)), signature.ret.clone()).at(loc)
+            }
+            Self::Slice => {
+                let value =
+                    CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                let start =
+                    CirExpr::new(CirExprKind::Param(1), signature.params[1].clone()).at(loc);
+                let end = CirExpr::new(CirExprKind::Param(2), signature.params[2].clone()).at(loc);
+                CirExpr::new(
+                    CirExprKind::Slice {
+                        value: Box::new(value),
+                        start: Box::new(start),
+                        end: Box::new(end),
+                    },
+                    signature.ret.clone(),
+                )
+                .at(loc)
+            }
+            Self::Split => {
+                let value =
+                    CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                let delim =
+                    CirExpr::new(CirExprKind::Param(1), signature.params[1].clone()).at(loc);
+                CirExpr::new(
+                    CirExprKind::Split {
+                        value: Box::new(value),
+                        delim: Box::new(delim),
+                    },
+                    signature.ret.clone(),
+                )
+                .at(loc)
+            }
+            Self::StrToInt => {
+                let value =
+                    CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                CirExpr::new(
+                    CirExprKind::StrToInt(Box::new(value)),
+                    signature.ret.clone(),
+                )
+                .at(loc)
+            }
+            Self::IntToStr => {
+                let value =
+                    CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                CirExpr::new(
+                    CirExprKind::IntToStr(Box::new(value)),
                     signature.ret.clone(),
                 )
                 .at(loc)
@@ -163,9 +301,41 @@ impl Intrinsic {
                 params: vec![],
                 ret: Type::Str,
             },
+            Self::Readfile => GenericSignature {
+                params: vec![Type::Str],
+                ret: Type::Str,
+            },
             Self::Sleep => GenericSignature {
                 params: vec![Type::Int],
                 ret: Type::Unit,
+            },
+            Self::Len => {
+                let element = TypeVar::fresh();
+                GenericSignature {
+                    params: vec![Type::Var(element)],
+                    ret: Type::Int,
+                }
+            }
+            Self::Slice => {
+                let element = TypeVar::fresh();
+                GenericSignature {
+                    params: vec![Type::Var(element.clone()), Type::Int, Type::Int],
+                    ret: Type::Var(element),
+                }
+            }
+            Self::Split => GenericSignature {
+                params: vec![Type::Str, Type::Str],
+                ret: Type::List {
+                    elements: Box::new(Type::Str),
+                },
+            },
+            Self::StrToInt => GenericSignature {
+                params: vec![Type::Str],
+                ret: Type::Int,
+            },
+            Self::IntToStr => GenericSignature {
+                params: vec![Type::Int],
+                ret: Type::Str,
             },
         }
     }

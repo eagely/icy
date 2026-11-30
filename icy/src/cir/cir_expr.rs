@@ -79,9 +79,22 @@ pub enum CirExprKind {
         newline: bool,
     },
     Readln,
+    Readfile(Box<Located<CirExpr>>),
     Sleep {
         seconds: Box<Located<CirExpr>>,
     },
+    Len(Box<Located<CirExpr>>),
+    Slice {
+        value: Box<Located<CirExpr>>,
+        start: Box<Located<CirExpr>>,
+        end: Box<Located<CirExpr>>,
+    },
+    Split {
+        value: Box<Located<CirExpr>>,
+        delim: Box<Located<CirExpr>>,
+    },
+    StrToInt(Box<Located<CirExpr>>),
+    IntToStr(Box<Located<CirExpr>>),
 }
 
 impl CirExpr {

@@ -101,7 +101,20 @@ pub enum MonoExprKind {
         newline: bool,
     },
     Readln,
+    Readfile(Box<Located<MonoExpr>>),
     Sleep {
         seconds: Box<Located<MonoExpr>>,
     },
+    Len(Box<Located<MonoExpr>>),
+    Slice {
+        value: Box<Located<MonoExpr>>,
+        start: Box<Located<MonoExpr>>,
+        end: Box<Located<MonoExpr>>,
+    },
+    Split {
+        value: Box<Located<MonoExpr>>,
+        delim: Box<Located<MonoExpr>>,
+    },
+    StrToInt(Box<Located<MonoExpr>>),
+    IntToStr(Box<Located<MonoExpr>>),
 }

@@ -399,9 +399,30 @@ impl<'a> Monomorphizer<'a> {
                 newline,
             },
             CirExprKind::Readln => MonoExprKind::Readln,
+            CirExprKind::Readfile(path) => {
+                MonoExprKind::Readfile(Box::new(self.rewrite_expr(*path, subst)))
+            }
             CirExprKind::Sleep { seconds } => MonoExprKind::Sleep {
                 seconds: Box::new(self.rewrite_expr(*seconds, subst)),
             },
+            CirExprKind::Len(value) => {
+                MonoExprKind::Len(Box::new(self.rewrite_expr(*value, subst)))
+            }
+            CirExprKind::Slice { value, start, end } => MonoExprKind::Slice {
+                value: Box::new(self.rewrite_expr(*value, subst)),
+                start: Box::new(self.rewrite_expr(*start, subst)),
+                end: Box::new(self.rewrite_expr(*end, subst)),
+            },
+            CirExprKind::Split { value, delim } => MonoExprKind::Split {
+                value: Box::new(self.rewrite_expr(*value, subst)),
+                delim: Box::new(self.rewrite_expr(*delim, subst)),
+            },
+            CirExprKind::StrToInt(value) => {
+                MonoExprKind::StrToInt(Box::new(self.rewrite_expr(*value, subst)))
+            }
+            CirExprKind::IntToStr(value) => {
+                MonoExprKind::IntToStr(Box::new(self.rewrite_expr(*value, subst)))
+            }
         };
 
         Located {
@@ -619,6 +640,19 @@ impl TemplateSplitter {
             CirExprKind::Sleep { seconds } => CirExprKind::Sleep {
                 seconds: Box::new(self.expr(*seconds)),
             },
+            CirExprKind::Len(value) => CirExprKind::Len(Box::new(self.expr(*value))),
+            CirExprKind::Slice { value, start, end } => CirExprKind::Slice {
+                value: Box::new(self.expr(*value)),
+                start: Box::new(self.expr(*start)),
+                end: Box::new(self.expr(*end)),
+            },
+            CirExprKind::Readfile(path) => CirExprKind::Readfile(Box::new(self.expr(*path))),
+            CirExprKind::Split { value, delim } => CirExprKind::Split {
+                value: Box::new(self.expr(*value)),
+                delim: Box::new(self.expr(*delim)),
+            },
+            CirExprKind::StrToInt(value) => CirExprKind::StrToInt(Box::new(self.expr(*value))),
+            CirExprKind::IntToStr(value) => CirExprKind::IntToStr(Box::new(self.expr(*value))),
             kind @ (CirExprKind::Lit(_)
             | CirExprKind::Ident(_)
             | CirExprKind::Param(_)

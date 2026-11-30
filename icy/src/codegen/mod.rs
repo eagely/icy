@@ -586,7 +586,17 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 self.codegen_print_intrinsic(value, *newline, *loc)
             }
             MonoExprKind::Readln => Ok(self.codegen_readln_intrinsic(*loc)),
+            MonoExprKind::Readfile(path) => self.codegen_readfile_intrinsic(path, *loc),
             MonoExprKind::Sleep { seconds } => self.codegen_sleep_intrinsic(seconds, *loc),
+            MonoExprKind::Len(value) => self.codegen_len_intrinsic(value, *loc),
+            MonoExprKind::Slice { value, start, end } => {
+                self.codegen_slice_intrinsic(value, start, end, *loc)
+            }
+            MonoExprKind::Split { value, delim } => {
+                self.codegen_split_intrinsic(value, delim, *loc)
+            }
+            MonoExprKind::StrToInt(value) => self.codegen_str_to_int_intrinsic(value, *loc),
+            MonoExprKind::IntToStr(value) => self.codegen_int_to_str_intrinsic(value, *loc),
         }
     }
 
@@ -869,7 +879,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     ) -> BasicValueEnum<'ctx> {
         if instance.args.is_empty() {
             // temporary caching bypass for `readln` until there is a proper purity solver
-            if self.symbol_name(instance.sym) == "readln" {
+            if matches!(self.symbol_name(instance.sym), "readln" | "readfile") {
                 let wrapper = self.instance_call_wrapper(instance, loc);
                 let null = self.ctx.ptr_type(AddressSpace::default()).const_null();
                 return self.make_thunk(wrapper, null, loc);
@@ -1747,6 +1757,21 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .unwrap_basic()
     }
 
+    fn codegen_readfile_intrinsic(
+        &mut self,
+        path: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let path = self.codegen_expr(path)?;
+        let readfile = self.get_runtime_function("readfile", loc);
+        Ok(self
+            .builder
+            .build_call(readfile, &[path.into()], "readfile")
+            .unwrap_or_ice(loc, "build_call failed")
+            .try_as_basic_value()
+            .unwrap_basic())
+    }
+
     fn codegen_sleep_intrinsic(
         &mut self,
         seconds: &Located<MonoExpr>,
@@ -1755,6 +1780,111 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let seconds = self.codegen_expr(seconds)?;
         self.call_runtime_discard("sleep", &[seconds.into()], loc);
         Ok(self.llvm_type_of(&MonoType::Unit).const_zero())
+    }
+
+    fn codegen_len_intrinsic(
+        &mut self,
+        value: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let ty = value.node.ty.clone();
+        let value = self.codegen_expr(value)?;
+        match ty {
+            MonoType::Str => {
+                let value = value.into_struct_value();
+                Ok(self
+                    .builder
+                    .build_extract_value(value, 0, "strlen")
+                    .unwrap_or_ice(loc, "build_extract_value failed"))
+            }
+            MonoType::List { .. } => {
+                let func = self.get_runtime_function("list_len", loc);
+                let call = self
+                    .builder
+                    .build_call(func, &[value.into()], "listlen")
+                    .unwrap_or_ice(loc, "build_call failed");
+                Ok(call.try_as_basic_value().unwrap_basic())
+            }
+            other => Err(error!(
+                ErrorKind::UnsupportedExpr,
+                loc,
+                format!("`len` expects a Str or List, found {other}")
+            )),
+        }
+    }
+
+    fn codegen_slice_intrinsic(
+        &mut self,
+        value: &Located<MonoExpr>,
+        start: &Located<MonoExpr>,
+        end: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let ty = value.node.ty.clone();
+        let value = self.codegen_expr(value)?;
+        let start = self.codegen_expr(start)?;
+        let end = self.codegen_expr(end)?;
+        let name = match ty {
+            MonoType::Str => "str_slice",
+            MonoType::List { .. } => "list_slice",
+            other => {
+                return Err(error!(
+                    ErrorKind::UnsupportedExpr,
+                    loc,
+                    format!("`slice` expects a Str or List, found {other}")
+                ));
+            }
+        };
+        let func = self.get_runtime_function(name, loc);
+        let call = self
+            .builder
+            .build_call(func, &[value.into(), start.into(), end.into()], "slice")
+            .unwrap_or_ice(loc, "build_call failed");
+        Ok(call.try_as_basic_value().unwrap_basic())
+    }
+
+    fn codegen_split_intrinsic(
+        &mut self,
+        value: &Located<MonoExpr>,
+        delim: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let value = self.codegen_expr(value)?;
+        let delim = self.codegen_expr(delim)?;
+        let func = self.get_runtime_function("str_split", loc);
+        let call = self
+            .builder
+            .build_call(func, &[value.into(), delim.into()], "split")
+            .unwrap_or_ice(loc, "build_call failed");
+        Ok(call.try_as_basic_value().unwrap_basic())
+    }
+
+    fn codegen_str_to_int_intrinsic(
+        &mut self,
+        value: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let value = self.codegen_expr(value)?;
+        let func = self.get_runtime_function("str_to_int", loc);
+        let call = self
+            .builder
+            .build_call(func, &[value.into()], "str_to_int")
+            .unwrap_or_ice(loc, "build_call failed");
+        Ok(call.try_as_basic_value().unwrap_basic())
+    }
+
+    fn codegen_int_to_str_intrinsic(
+        &mut self,
+        value: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let value = self.codegen_expr(value)?;
+        let func = self.get_runtime_function("int_to_str", loc);
+        let call = self
+            .builder
+            .build_call(func, &[value.into()], "int_to_str")
+            .unwrap_or_ice(loc, "build_call failed");
+        Ok(call.try_as_basic_value().unwrap_basic())
     }
 
     fn print_value(&mut self, value: BasicValueEnum<'ctx>, ty: &MonoType, loc: Loc) -> Result<()> {
@@ -2542,6 +2672,29 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             None,
         );
         self.module.add_function(
+            "str_slice",
+            self.str_st.fn_type(
+                &[self.str_st.into(), i64_type.into(), i64_type.into()],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function(
+            "str_split",
+            ptr_type.fn_type(&[self.str_st.into(), self.str_st.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "str_to_int",
+            i64_type.fn_type(&[self.str_st.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "int_to_str",
+            self.str_st.fn_type(&[i64_type.into()], false),
+            None,
+        );
+        self.module.add_function(
             "print_str",
             unit_type.fn_type(&[self.str_st.into()], false),
             None,
@@ -2569,11 +2722,26 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .add_function("print_flush", unit_type.fn_type(&[], false), None);
         self.module
             .add_function("readln", self.str_st.fn_type(&[], false), None);
+        self.module.add_function(
+            "readfile",
+            self.str_st.fn_type(&[self.str_st.into()], false),
+            None,
+        );
         self.module
             .add_function("sleep", unit_type.fn_type(&[i64_type.into()], false), None);
         self.module.add_function(
             "cons_alloc",
             ptr_type.fn_type(&[ptr_type.into(), ptr_type.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "list_len",
+            i64_type.fn_type(&[ptr_type.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "list_slice",
+            ptr_type.fn_type(&[ptr_type.into(), i64_type.into(), i64_type.into()], false),
             None,
         );
         self.module.add_function(
@@ -2751,13 +2919,23 @@ fn collect_free_vars(
         | MonoExprKind::Instance(_)
         | MonoExprKind::Ctor { .. }
         | MonoExprKind::Readln => {}
+        MonoExprKind::Readfile(path) => {
+            collect_free_vars(&path.node, bound, inner, out, seen);
+        }
         MonoExprKind::Unary { expr, .. }
         | MonoExprKind::IsNil(expr)
         | MonoExprKind::Head(expr)
         | MonoExprKind::Tail(expr)
         | MonoExprKind::Field { object: expr, .. }
-        | MonoExprKind::IsTag { expr, .. } => {
+        | MonoExprKind::IsTag { expr, .. }
+        | MonoExprKind::Len(expr)
+        | MonoExprKind::StrToInt(expr)
+        | MonoExprKind::IntToStr(expr) => {
             collect_free_vars(&expr.node, bound, inner, out, seen);
+        }
+        MonoExprKind::Split { value, delim } => {
+            collect_free_vars(&value.node, bound, inner, out, seen);
+            collect_free_vars(&delim.node, bound, inner, out, seen);
         }
         MonoExprKind::Binary { left, right, .. } => {
             collect_free_vars(&left.node, bound, inner, out, seen);
@@ -2822,6 +3000,11 @@ fn collect_free_vars(
         }
         MonoExprKind::Sleep { seconds } => {
             collect_free_vars(&seconds.node, bound, inner, out, seen);
+        }
+        MonoExprKind::Slice { value, start, end } => {
+            collect_free_vars(&value.node, bound, inner, out, seen);
+            collect_free_vars(&start.node, bound, inner, out, seen);
+            collect_free_vars(&end.node, bound, inner, out, seen);
         }
     }
 }
