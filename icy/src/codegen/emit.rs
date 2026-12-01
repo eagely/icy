@@ -7,7 +7,10 @@ use inkwell::{
     OptimizationLevel,
     targets::{CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine},
 };
-use std::{path::Path, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) -> Result<()> {
     Target::initialize_native(&InitializationConfig::default()).map_err(|e| {
@@ -55,7 +58,9 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
             )
         })?;
 
-    let obj_path = out_path.with_extension("o");
+    let mut obj_os = out_path.as_os_str().to_owned();
+    obj_os.push(".o");
+    let obj_path = PathBuf::from(obj_os);
     machine
         .write_to_file(module, FileType::Object, &obj_path)
         .map_err(|e| {
