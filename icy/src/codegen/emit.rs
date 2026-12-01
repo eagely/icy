@@ -86,14 +86,17 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
         .arg("-lm")
         .arg("-o")
         .arg(out_path)
-        .status()
-        .map_err(|e| {
-            error!(
-                ErrorKind::IoError,
-                Loc::zero(),
-                format!("failed to invoke `cc`: {e}")
-            )
-        })?;
+        .status();
+
+    let _ = std::fs::remove_file(&obj_path);
+
+    let status = status.map_err(|e| {
+        error!(
+            ErrorKind::IoError,
+            Loc::zero(),
+            format!("failed to invoke `cc`: {e}")
+        )
+    })?;
 
     if !status.success() {
         return Err(error!(
