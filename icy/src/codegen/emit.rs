@@ -78,7 +78,12 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
         lib_dir.pop();
     }
 
-    let status = Command::new("cc")
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let mut parts = cc.split_whitespace();
+    let cc = parts.next().unwrap_or("cc");
+
+    let status = Command::new(cc)
+        .args(parts)
         .arg(&obj_path)
         .arg("-L")
         .arg(&lib_dir)
@@ -94,7 +99,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
         error!(
             ErrorKind::IoError,
             Loc::zero(),
-            format!("failed to invoke `cc`: {e}")
+            format!("failed to invoke `{cc}`: {e}")
         )
     })?;
 
