@@ -517,10 +517,28 @@ impl Parser {
                 self.advance();
                 Ok(SourcePat::Lit(value).at(c.loc))
             }
-            Token::LeftBracket if self.next_is(1, TokenKind::RightBracket) => {
+            Token::LeftBracket => {
                 self.advance();
+                let mut patterns = Vec::new();
+                while !self.current_is(TokenKind::RightBracket) {
+                    patterns.push(self.parse_pattern()?);
+                    if !self.current_is(TokenKind::RightBracket) {
+                        try_consume!(self, TokenKind::Comma);
+                    }
+                }
+                let loc = c.loc.merge(self.current_loc()?);
                 self.advance();
-                Ok(SourcePat::EmptyList.at(c.loc))
+                Ok(patterns
+                    .into_iter()
+                    .rev()
+                    .fold(SourcePat::EmptyList.at(loc), |xs, x| {
+                        let cons_loc = x.loc.merge(xs.loc);
+                        SourcePat::Cons {
+                            x: Box::new(x),
+                            xs: Box::new(xs),
+                        }
+                        .at(cons_loc)
+                    }))
             }
             Token::LeftParenthesis => {
                 self.advance();

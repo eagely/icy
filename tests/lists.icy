@@ -22,8 +22,23 @@ consThroughIdentity = identity cons;
 map f [] = [];
 map f (cons x xs) = cons (f x) (map f xs);
 
+onlyOne [x] = x;
+onlyOne _ = 0;
+sumPair [x, y] = x + y;
+sumPair _ = 0;
+innerOfSingle [[x]] = x;
+innerOfSingle _ = 0;
+
 impure {
   check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  check "list pattern matches one element" (onlyOne [7] == 7);
+  check "list pattern rejects longer lists" (onlyOne [7, 8] == 0);
+  check "list pattern rejects empty list" (onlyOne [] == 0);
+  check "list pattern with two elements" (sumPair [1, 2] == 3);
+  check "list pattern with wrong length" (sumPair [1] == 0);
+  check "nested list pattern" (innerOfSingle [[5]] == 5);
+  check "nested list pattern fallback" (innerOfSingle [[5, 6]] == 0);
 
   check "cons adds to the front" (head 0 (cons 1 [2, 3]) == 1);
   check "cons keeps the tail" (head 0 (tailOf (cons 1 (cons 2 []))) == 2);
