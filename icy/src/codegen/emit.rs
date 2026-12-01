@@ -5,6 +5,8 @@ use crate::{
 };
 use inkwell::{
     OptimizationLevel,
+    module::Linkage,
+    passes::PassBuilderOptions,
     targets::{CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine},
 };
 use std::{
@@ -55,6 +57,25 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
                 ErrorKind::ToolchainError,
                 Loc::zero(),
                 format!("failed to create a target machine for `{triple}`")
+            )
+        })?;
+
+    for f in module.get_functions() {
+        if f.count_basic_blocks() > 0 && f.get_name().to_str() != Ok("main") {
+            f.set_linkage(Linkage::Internal);
+        }
+    }
+
+    module.set_triple(&triple);
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+
+    module
+        .run_passes("default<O2>", &machine, PassBuilderOptions::create())
+        .map_err(|e| {
+            error!(
+                ErrorKind::ToolchainError,
+                Loc::zero(),
+                format!("optimization passes failed: {}", e.to_string())
             )
         })?;
 
