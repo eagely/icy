@@ -19,6 +19,7 @@
         buildInputs = [
           llvm.llvm
           llvm.llvm.dev
+          pkgs.boehmgc
           pkgs.libffi
           pkgs.libxml2
           pkgs.stdenv.cc.cc.lib
@@ -27,6 +28,7 @@
 
         LLVM_SYS_231_PREFIX = "${llvm.llvm.dev}";
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+          pkgs.boehmgc
           pkgs.libffi
           pkgs.libxml2
           llvm.llvm.lib

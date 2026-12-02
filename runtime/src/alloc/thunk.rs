@@ -1,3 +1,4 @@
+use crate::gc::gc_alloc;
 use std::{ffi::c_void, io::Write as _, ptr};
 
 /// A memoized computation.
@@ -17,22 +18,22 @@ type ThunkFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn thunk_new(func: *mut c_void, env: *mut c_void) -> *mut Thunk {
-    Box::into_raw(Box::new(Thunk {
+    gc_alloc(Thunk {
         func,
         env,
         state: UNEVALUATED,
         value: ptr::null_mut(),
-    }))
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn thunk_value(value: *mut c_void) -> *mut Thunk {
-    Box::into_raw(Box::new(Thunk {
+    gc_alloc(Thunk {
         func: ptr::null_mut(),
         env: ptr::null_mut(),
         state: EVALUATED,
         value,
-    }))
+    })
 }
 
 /// Evaluates a thunk on first use and caches the result.

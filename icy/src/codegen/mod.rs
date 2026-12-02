@@ -127,6 +127,11 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     }
 
     fn codegen_program(&mut self, stmts: Vec<Located<MonoStmt>>) -> Result<()> {
+        let gc_init = self.get_runtime_function("gc_init", Loc::zero());
+        self.builder
+            .build_call(gc_init, &[], "")
+            .unwrap_or_ice(Loc::zero(), "build_call failed");
+
         for stmt in &stmts {
             self.declare_functions(stmt)?;
         }
@@ -1638,7 +1643,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let size = struct_type
             .size_of()
             .unwrap_or_ice(loc, "struct type is unsized");
-        let alloc = self.get_runtime_function("struct_alloc", loc);
+        let alloc = self.get_runtime_function("alloc_uninit", loc);
         let ptr = self
             .builder
             .build_call(alloc, &[size.into()], "struct")
@@ -2535,11 +2540,11 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         }
         let types: Vec<_> = vals.iter().map(BasicValueEnum::get_type).collect();
         let env_type = self.ctx.struct_type(&types, false);
-        let env_alloc = self.get_runtime_function("env_alloc", loc);
+        let alloc_uninit = self.get_runtime_function("alloc_uninit", loc);
         let size = env_type.size_of().unwrap_or_ice(loc, "env type is unsized");
         let env = self
             .builder
-            .build_call(env_alloc, &[size.into()], "env")
+            .build_call(alloc_uninit, &[size.into()], "env")
             .unwrap_or_ice(loc, "build_call failed")
             .try_as_basic_value()
             .unwrap_basic()
@@ -2658,6 +2663,8 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         let ptr_type = self.ctx.ptr_type(AddressSpace::default());
         let unit_type = self.ctx.struct_type(&[], false);
 
+        self.module
+            .add_function("gc_init", self.ctx.void_type().fn_type(&[], false), None);
         self.module.add_function(
             "str_concat",
             self.str_st
@@ -2745,12 +2752,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             None,
         );
         self.module.add_function(
-            "env_alloc",
-            ptr_type.fn_type(&[i64_type.into()], false),
-            None,
-        );
-        self.module.add_function(
-            "struct_alloc",
+            "alloc_uninit",
             ptr_type.fn_type(&[i64_type.into()], false),
             None,
         );

@@ -1,8 +1,9 @@
 use crate::{
-    alloc::thunk::thunk_value,
+    alloc::{primitives::box_str, thunk::thunk_value},
     cons::{Cons, cons_alloc},
+    gc::{gc_alloc_atomic, gc_alloc_uninit},
 };
-use std::{io::stdin, mem::forget, ptr, slice, str::from_utf8};
+use std::{io::stdin, ptr, slice, str::from_utf8};
 
 #[repr(C)]
 pub struct Str {
@@ -22,19 +23,19 @@ impl Str {
     }
 }
 
+fn str_from_bytes(bytes: Vec<u8>) -> Str {
+    let len = bytes.len() as u64;
+    let data = gc_alloc_atomic(bytes.len());
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+    Str { len, data }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn str_concat(a: Str, b: Str) -> Str {
     let a_s = unsafe { a.as_rust_str() };
     let b_s = unsafe { b.as_rust_str() };
 
-    let combined = format!("{a_s}{b_s}");
-
-    let mut vec = combined.into_bytes();
-    let ptr = vec.as_mut_ptr();
-    let len = vec.len() as u64;
-    forget(vec);
-
-    Str { len, data: ptr }
+    str_from_bytes(format!("{a_s}{b_s}").into_bytes())
 }
 
 #[unsafe(no_mangle)]
@@ -72,25 +73,35 @@ pub extern "C" fn str_split(s: Str, delim: Str) -> *mut Cons {
     let delim = unsafe { delim.as_rust_str() };
     let text = unsafe { s.as_rust_str() };
 
-    let pieces: Vec<Str> = if delim.is_empty() {
-        text.char_indices()
-            .map(|(i, c)| Str {
-                len: c.len_utf8() as u64,
-                data: text[i..].as_ptr(),
-            })
-            .collect()
+    let count = if delim.is_empty() {
+        text.chars().count()
     } else {
-        text.split(delim)
-            .map(|piece| Str {
-                len: piece.len() as u64,
-                data: piece.as_ptr(),
-            })
-            .collect()
+        text.split(delim).count()
     };
+    let pieces = gc_alloc_uninit(count * size_of::<Str>()).cast::<Str>();
+    if delim.is_empty() {
+        for (i, (offset, c)) in text.char_indices().enumerate() {
+            unsafe {
+                pieces.add(i).write(Str {
+                    len: c.len_utf8() as u64,
+                    data: text[offset..].as_ptr(),
+                });
+            }
+        }
+    } else {
+        for (i, piece) in text.split(delim).enumerate() {
+            unsafe {
+                pieces.add(i).write(Str {
+                    len: piece.len() as u64,
+                    data: piece.as_ptr(),
+                });
+            }
+        }
+    }
 
     let mut list: *mut Cons = ptr::null_mut();
-    for piece in pieces.into_iter().rev() {
-        let head = thunk_value(Box::into_raw(Box::new(piece)).cast());
+    for i in (0..count).rev() {
+        let head = thunk_value(box_str(unsafe { ptr::read(pieces.add(i)) }));
         let tail = thunk_value(list.cast());
         list = cons_alloc(head.cast(), tail.cast());
     }
@@ -106,12 +117,7 @@ pub extern "C" fn str_to_int(s: Str) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn int_to_str(n: i64) -> Str {
-    let mut vec = n.to_string().into_bytes();
-    let ptr = vec.as_mut_ptr();
-    let len = vec.len() as u64;
-    forget(vec);
-
-    Str { len, data: ptr }
+    str_from_bytes(n.to_string().into_bytes())
 }
 
 #[unsafe(no_mangle)]
@@ -123,12 +129,7 @@ pub extern "C" fn readln() -> Str {
         line.pop();
     }
 
-    let mut vec = line.into_bytes();
-    let ptr = vec.as_mut_ptr();
-    let len = vec.len() as u64;
-    forget(vec);
-
-    Str { len, data: ptr }
+    str_from_bytes(line.into_bytes())
 }
 
 #[unsafe(no_mangle)]
@@ -138,10 +139,5 @@ pub extern "C" fn readfile(path: Str) -> Str {
     let text = String::from_utf8(bytes)
         .unwrap_or_else(|e| panic!("file `{path}` is not valid UTF-8: {e}"));
 
-    let mut vec = text.into_bytes();
-    let ptr = vec.as_mut_ptr();
-    let len = vec.len() as u64;
-    forget(vec);
-
-    Str { len, data: ptr }
+    str_from_bytes(text.into_bytes())
 }
