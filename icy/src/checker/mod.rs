@@ -357,6 +357,16 @@ impl<'a> Checker<'a> {
         let first_type = types[0].zonk();
         let rest_types = &types[1..];
 
+        if rows.iter().all(|row| Self::is_irrefutable(&row[0])) {
+            let default_rows: Vec<Vec<Pat>> = rows.iter().map(|row| row[1..].to_vec()).collect();
+            return self
+                .find_unmatched_matrix(&default_rows, rest_types)
+                .map(|mut witness| {
+                    witness.insert(0, "_".to_string());
+                    witness
+                });
+        }
+
         match Ctor::of(&first_type, self.type_defs, self.symbols) {
             None => {
                 let default_rows: Vec<Vec<Pat>> = rows
