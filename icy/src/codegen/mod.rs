@@ -6,7 +6,7 @@ use oxc_index::IndexVec;
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     error, ice,
-    model::{BinOp, Lit, Loc, Located, Pat, Type, TypeDef, TypeDefs, UnaryOp},
+    model::{BinOp, Lit, Loc, Located, Pat, Type, TypeDef, TypeDefs, TypeVar, UnaryOp},
     monomorphizer::{
         ConcreteSignature, Instance, LocalKey, MonoExpr, MonoExprKind, MonoFunction,
         MonoLocalFunction, MonoStmt, MonoType,
@@ -64,7 +64,7 @@ struct Codegen<'sym, 'ctx> {
     builder: Builder<'ctx>,
     vars: HashMap<VarKey, PointerValue<'ctx>>,
     list_printers: HashMap<MonoType, FunctionValue<'ctx>>,
-    eq_in_progress: RefCell<HashSet<SymbolId>>,
+    eq_in_progress: RefCell<HashSet<MonoType>>,
     current_fn: FunctionValue<'ctx>,
     str_st: BasicTypeEnum<'ctx>,
     cons_st: BasicTypeEnum<'ctx>,
@@ -1196,7 +1196,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                     todo!("string operator {:?} not implemented", op)
                 }
             },
-            MonoType::Named(_) => unimplemented!("bin op {op:?} on named type"),
+            MonoType::Named(..) => unimplemented!("bin op {op:?} on named type"),
             _ => unimplemented!("bin op on unimplemented type"),
         })
     }
@@ -1249,32 +1249,50 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 rhs.into_pointer_value(),
                 loc,
             )?,
-            MonoType::Named(owner) => {
-                if !self.eq_in_progress.borrow_mut().insert(*owner) {
+            MonoType::Named(owner, type_args) => {
+                let key = MonoType::Named(*owner, type_args.clone());
+                let size = mono_type_size(&key);
+                let recursive = self.eq_in_progress.borrow().iter().any(|seen| {
+                    matches!(seen, MonoType::Named(seen_owner, _) if seen_owner == owner)
+                        && mono_type_size(seen) <= size
+                });
+                if recursive {
                     return Err(error!(
                         ErrorKind::UnsupportedExpr,
                         loc,
                         format!(
-                            "Cannot compare values of recursive struct `{}`",
+                            "Cannot compare values of recursive type `{}`",
                             self.symbol_name(*owner)
                         )
                     ));
                 }
+                self.eq_in_progress.borrow_mut().insert(key.clone());
                 let result = match self.type_defs.get(owner) {
                     Some(TypeDef::Enum { .. }) => Ok(self.codegen_enum_eq(
                         lhs.into_pointer_value(),
                         rhs.into_pointer_value(),
                         loc,
                     )),
-                    Some(TypeDef::Struct { fields }) => self.codegen_struct_eq(
-                        fields,
-                        lhs.into_pointer_value(),
-                        rhs.into_pointer_value(),
-                        loc,
-                    ),
+                    Some(TypeDef::Struct { params, fields }) => {
+                        let subst: HashMap<TypeVar, MonoType> = params
+                            .iter()
+                            .cloned()
+                            .zip(type_args.iter().cloned())
+                            .collect();
+                        let fields: Vec<_> = fields
+                            .iter()
+                            .map(|(field, ty)| (*field, Self::mono_type_of(ty, &subst, loc)))
+                            .collect();
+                        self.codegen_struct_eq(
+                            &fields,
+                            lhs.into_pointer_value(),
+                            rhs.into_pointer_value(),
+                            loc,
+                        )
+                    }
                     None => ice!(loc, "type `{}` has no definition", self.symbol_name(*owner)),
                 };
-                self.eq_in_progress.borrow_mut().remove(owner);
+                self.eq_in_progress.borrow_mut().remove(&key);
                 result?
             }
         })
@@ -1305,7 +1323,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
 
     fn codegen_struct_eq(
         &self,
-        fields: &[(SymbolId, Type)],
+        fields: &[(SymbolId, MonoType)],
         lhs: PointerValue<'ctx>,
         rhs: PointerValue<'ctx>,
         loc: Loc,
@@ -1341,11 +1359,10 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 .builder
                 .build_load(ptr_type, rslot, "rhs_thunk")
                 .unwrap_or_ice(loc, "build_load failed");
-            let field_type = self.mono_type_of(field_type, loc);
-            let lvalue = self.force(lthunk, &field_type, loc);
-            let rvalue = self.force(rthunk, &field_type, loc);
+            let lvalue = self.force(lthunk, field_type, loc);
+            let rvalue = self.force(rthunk, field_type, loc);
             let field_eq = self
-                .codegen_eq(&field_type, lvalue, rvalue, loc)?
+                .codegen_eq(field_type, lvalue, rvalue, loc)?
                 .into_int_value();
 
             self.builder
@@ -1503,7 +1520,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .unwrap_or_ice(loc, "build_load failed"))
     }
 
-    fn mono_type_of(&self, ty: &Type, loc: Loc) -> MonoType {
+    fn mono_type_of(ty: &Type, subst: &HashMap<TypeVar, MonoType>, loc: Loc) -> MonoType {
         match ty {
             Type::Bool => MonoType::Bool,
             Type::Float => MonoType::Float,
@@ -1511,15 +1528,23 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             Type::Str => MonoType::Str,
             Type::Unit => MonoType::Unit,
             Type::Arrow { param, ret } => MonoType::Arrow {
-                param: Box::new(self.mono_type_of(param, loc)),
-                ret: Box::new(self.mono_type_of(ret, loc)),
+                param: Box::new(Self::mono_type_of(param, subst, loc)),
+                ret: Box::new(Self::mono_type_of(ret, subst, loc)),
             },
-            Type::Action { ret } => self.mono_type_of(ret, loc),
+            Type::Action { ret } => Self::mono_type_of(ret, subst, loc),
             Type::List { elements } => MonoType::List {
-                elements: Box::new(self.mono_type_of(elements, loc)),
+                elements: Box::new(Self::mono_type_of(elements, subst, loc)),
             },
-            Type::Named(sym) => MonoType::Named(*sym),
-            Type::Var(_) => ice!(loc, "type variable left in a struct field type"),
+            Type::Named(sym, args) => MonoType::Named(
+                *sym,
+                args.iter()
+                    .map(|arg| Self::mono_type_of(arg, subst, loc))
+                    .collect(),
+            ),
+            Type::Var(var) => subst
+                .get(var)
+                .cloned()
+                .unwrap_or_else(|| ice!(loc, "type variable left in a struct field type")),
         }
     }
 
@@ -1900,7 +1925,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoType::Str => self.call_runtime_discard("print_str", &[value.into()], loc),
             MonoType::Unit => self.call_runtime_discard("print_unit", &[], loc),
             MonoType::Arrow { .. } => self.print_str_literal("<function>", loc)?,
-            MonoType::Named(_) => {
+            MonoType::Named(..) => {
                 return Err(error!(
                     ErrorKind::UnsupportedExpr,
                     loc, "Printing structs and enums is not supported yet"
@@ -2593,7 +2618,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoType::Str => self.str_st,
             MonoType::Unit => self.ctx.struct_type(&[], false).into(),
             MonoType::List { .. } => self.ctx.ptr_type(AddressSpace::default()).into(),
-            MonoType::Named(_) => self.ctx.ptr_type(AddressSpace::default()).into(),
+            MonoType::Named(..) => self.ctx.ptr_type(AddressSpace::default()).into(),
             MonoType::Arrow { .. } => self.clo_st,
         }
     }
@@ -2618,7 +2643,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                     .const_null()
                     .into();
             }
-            MonoType::List { .. } | MonoType::Named(_) => return val,
+            MonoType::List { .. } | MonoType::Named(..) => return val,
         };
 
         self.builder
@@ -2639,7 +2664,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         loc: Loc,
     ) -> BasicValueEnum<'ctx> {
         // these types must stay boxed
-        if matches!(ty, MonoType::List { .. } | MonoType::Named(_)) {
+        if matches!(ty, MonoType::List { .. } | MonoType::Named(..)) {
             return boxed_ptr.into();
         }
         // unit has no representation to load
@@ -3097,4 +3122,13 @@ fn ret_after(mut ty: &MonoType, n: usize) -> &MonoType {
         ty = ret;
     }
     ty
+}
+
+fn mono_type_size(ty: &MonoType) -> usize {
+    match ty {
+        MonoType::Arrow { param, ret } => 1 + mono_type_size(param) + mono_type_size(ret),
+        MonoType::List { elements } => 1 + mono_type_size(elements),
+        MonoType::Named(_, args) => 1 + args.iter().map(mono_type_size).sum::<usize>(),
+        MonoType::Bool | MonoType::Float | MonoType::Int | MonoType::Str | MonoType::Unit => 1,
+    }
 }

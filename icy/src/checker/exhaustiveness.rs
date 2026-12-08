@@ -43,8 +43,8 @@ impl Ctor {
         match ty {
             Type::Bool => Some(vec![Self::True, Self::False]),
             Type::List { .. } => Some(vec![Self::Empty, Self::Cons]),
-            Type::Named(owner) => match defs.get(owner)? {
-                TypeDef::Enum { variants } => Some(
+            Type::Named(owner, _) => match defs.get(owner)? {
+                TypeDef::Enum { variants, .. } => Some(
                     variants
                         .iter()
                         .enumerate()

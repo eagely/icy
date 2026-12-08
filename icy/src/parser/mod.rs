@@ -315,6 +315,12 @@ impl Parser {
         let name = self.current_or_eof()?.try_upper_ident()?;
         self.advance();
 
+        let mut params = Vec::new();
+        while self.current_is(TokenKind::LowerIdent) {
+            params.push(self.current_or_eof()?.try_lower_ident()?);
+            self.advance();
+        }
+
         try_consume!(self, TokenKind::LeftBrace);
 
         let mut variants = Vec::new();
@@ -334,7 +340,12 @@ impl Parser {
         let loc = loc.merge(self.current_loc()?);
         try_consume!(self, TokenKind::RightBrace);
 
-        Ok(SourceStmt::Enum { name, variants }.at(loc))
+        Ok(SourceStmt::Enum {
+            name,
+            params,
+            variants,
+        }
+        .at(loc))
     }
 
     fn parse_struct(&mut self) -> Result<Located<SourceStmt>> {
@@ -347,6 +358,13 @@ impl Parser {
 
         let name = self.current_or_eof()?.try_upper_ident()?;
         self.advance();
+
+        let mut params = Vec::new();
+        while self.current_is(TokenKind::LowerIdent) {
+            params.push(self.current_or_eof()?.try_lower_ident()?);
+            self.advance();
+        }
+
         try_consume!(self, TokenKind::LeftBrace);
         let mut fields = Vec::new();
 
@@ -367,7 +385,12 @@ impl Parser {
         let loc = loc.merge(self.current_loc()?);
         try_consume!(self, TokenKind::RightBrace);
 
-        Ok(SourceStmt::Struct { name, fields }.at(loc))
+        Ok(SourceStmt::Struct {
+            name,
+            params,
+            fields,
+        }
+        .at(loc))
     }
 
     fn parse_declaration(&mut self) -> Result<Located<SourceStmt>> {
@@ -396,18 +419,45 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Result<Located<SourceType>> {
-        let param = self.parse_type_atom()?;
+        let mut ty = self.parse_type_atom()?;
+        if self.current_starts_type_atom() {
+            let loc = ty.loc;
+            let SourceType::Named { path, mut args } = ty.node else {
+                return err!(
+                    ErrorKind::UnsupportedExpr,
+                    loc,
+                    "Only a named type can take type arguments"
+                );
+            };
+            while self.current_starts_type_atom() {
+                args.push(self.parse_type_atom()?);
+            }
+            let end = args.last().map_or(loc, |arg| arg.loc);
+            ty = SourceType::Named { path, args }.at(loc.merge(end));
+        }
         if !self.current_is(TokenKind::RightArrow) {
-            return Ok(param);
+            return Ok(ty);
         }
         self.advance();
         let ret = self.parse_type()?;
-        let loc = param.loc.merge(ret.loc);
+        let loc = ty.loc.merge(ret.loc);
         Ok(SourceType::Arrow {
-            param: Box::new(param),
+            param: Box::new(ty),
             ret: Box::new(ret),
         }
         .at(loc))
+    }
+
+    fn current_starts_type_atom(&self) -> bool {
+        self.current().is_some_and(|token| {
+            matches!(
+                token.node.kind(),
+                TokenKind::LowerIdent
+                    | TokenKind::UpperIdent
+                    | TokenKind::LeftBracket
+                    | TokenKind::LeftParenthesis
+            )
+        })
     }
 
     fn parse_type_atom(&mut self) -> Result<Located<SourceType>> {
@@ -427,7 +477,10 @@ impl Parser {
                 if self.current_is(TokenKind::Dot) {
                     return self.parse_named_type_path(name.at(loc), loc);
                 }
-                SourceType::Named(vec![name.at(loc)])
+                SourceType::Named {
+                    path: vec![name.at(loc)],
+                    args: Vec::new(),
+                }
             }
             Token::LeftBracket => {
                 self.advance();
@@ -443,8 +496,9 @@ impl Parser {
                     SourceType::Unit
                 } else {
                     let inner = self.parse_type()?;
+                    let end = self.current_loc()?;
                     try_consume!(self, TokenKind::RightParenthesis);
-                    return Ok(inner);
+                    return Ok(inner.node.at(loc.merge(end)));
                 }
             }
             other => {
@@ -477,7 +531,11 @@ impl Parser {
         }
 
         let end = last.loc;
-        Ok(SourceType::Named(path).at(loc.merge(end)))
+        Ok(SourceType::Named {
+            path,
+            args: Vec::new(),
+        }
+        .at(loc.merge(end)))
     }
 
     fn parse_pattern(&mut self) -> Result<Located<SourcePat>> {

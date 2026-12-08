@@ -20,9 +20,9 @@ pub enum Symbol {
     Module { interface: Rc<ModuleInterface> },
     Param,
 
-    Enum,
+    Enum { arity: usize },
     Variant { tag: u32 },
-    Struct,
+    Struct { arity: usize },
     Field,
 
     BuiltinType(BuiltinType),
@@ -64,9 +64,9 @@ impl Symbol {
             Self::Function => "function",
             Self::Module { .. } => "module",
             Self::Param => "local variable",
-            Self::Enum => "enum",
+            Self::Enum { .. } => "enum",
             Self::Variant { .. } => "enum variant",
-            Self::Struct => "struct",
+            Self::Struct { .. } => "struct",
             Self::Field => "struct field",
             Self::BuiltinType(_) => "builtin type",
         }

@@ -57,9 +57,16 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
             }
             Ok(())
         }
-        ResolvedStmt::Enum { name, items } => {
+        ResolvedStmt::Enum {
+            name,
+            params,
+            items,
+        } => {
             write!(f, "{pad}enum ")?;
             sym(f, s, *name)?;
+            for _ in params {
+                write!(f, " 't")?;
+            }
             write!(f, " {{")?;
             for (i, item) in items.iter().enumerate() {
                 write!(f, "{}", if i == 0 { " " } else { ", " })?;
@@ -67,9 +74,16 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
             }
             writeln!(f, " }}")
         }
-        ResolvedStmt::Struct { name, fields } => {
+        ResolvedStmt::Struct {
+            name,
+            params,
+            fields,
+        } => {
             write!(f, "{pad}struct ")?;
             sym(f, s, *name)?;
+            for _ in params {
+                write!(f, " 't")?;
+            }
             write!(f, " {{")?;
             for (i, (field, ty)) in fields.iter().enumerate() {
                 write!(f, "{}", if i == 0 { " " } else { ", " })?;

@@ -13,7 +13,7 @@ pub enum MonoType {
     Unit,
     Arrow { param: Box<Self>, ret: Box<Self> },
     List { elements: Box<Self> },
-    Named(SymbolId),
+    Named(SymbolId, Vec<Self>),
 }
 
 impl Display for MonoType {
@@ -29,7 +29,20 @@ impl Display for MonoType {
                 _ => write!(f, "{param} -> {ret}"),
             },
             Self::List { elements } => write!(f, "List<{elements}>"),
-            Self::Named(sym) => write!(f, "Named#{}", sym.index()),
+            Self::Named(sym, args) => {
+                write!(f, "Named#{}", sym.index())?;
+                if !args.is_empty() {
+                    write!(f, "<")?;
+                    for (i, arg) in args.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ",")?;
+                        }
+                        write!(f, "{arg}")?;
+                    }
+                    write!(f, ">")?;
+                }
+                Ok(())
+            }
         }
     }
 }

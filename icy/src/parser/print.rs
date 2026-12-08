@@ -56,15 +56,31 @@ fn stmt(f: &mut Formatter<'_>, st: &SourceStmt, depth: usize) -> fmt::Result {
             }
             Ok(())
         }
-        SourceStmt::Enum { name, variants } => {
-            write!(f, "{pad}enum {} {{", name.node)?;
+        SourceStmt::Enum {
+            name,
+            params,
+            variants,
+        } => {
+            write!(f, "{pad}enum {}", name.node)?;
+            for param in params {
+                write!(f, " {}", param.node)?;
+            }
+            write!(f, " {{")?;
             for (i, variant) in variants.iter().enumerate() {
                 write!(f, "{}{}", if i == 0 { " " } else { ", " }, variant.node)?;
             }
             writeln!(f, " }}")
         }
-        SourceStmt::Struct { name, fields } => {
-            write!(f, "{pad}struct {} {{", name.node)?;
+        SourceStmt::Struct {
+            name,
+            params,
+            fields,
+        } => {
+            write!(f, "{pad}struct {}", name.node)?;
+            for param in params {
+                write!(f, " {}", param.node)?;
+            }
+            write!(f, " {{")?;
             for (i, (field, ty)) in fields.iter().enumerate() {
                 write!(
                     f,

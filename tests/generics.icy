@@ -1,0 +1,86 @@
+struct Box a { value: a };
+struct Pair a b { first: a, second: b };
+struct Nested a { pair: Pair a Str };
+struct ListBox a { items: [a] };
+struct Map k v { entries: [Pair k v] };
+struct Fn a { f: a };
+
+enum Maybe a { Nothing, Just };
+
+head d (cons x _) = x;
+head d [] = d;
+
+unbox : Box a -> a;
+unbox b = b.value;
+
+swap : Pair a b -> Pair b a;
+swap p = Pair { first: p.second, second: p.first };
+
+pairFirst : Pair a b -> a;
+pairFirst p = p.first;
+
+nestedFirst : Nested a -> a;
+nestedFirst n = n.pair.first;
+
+listHead : ListBox Int -> Int;
+listHead b = head 0 b.items;
+
+applyBox : Fn (Int -> Int) -> Int;
+applyBox b = b.f 41;
+
+firstOf : Pair Str Int -> Str;
+firstOf p = p.first;
+
+mapFirstKey : Map Str Int -> Str;
+mapFirstKey m = firstOf (head (Pair { first: "", second: 0 }) m.entries);
+
+hasValue : Maybe Int -> Bool;
+hasValue Maybe.Nothing = false;
+hasValue Maybe.Just = true;
+
+maybeId : Maybe a -> Maybe a;
+maybeId m = m;
+
+eqMaybe : Maybe Int -> Maybe Int -> Bool;
+eqMaybe a b = a == b;
+
+inc x = x + 1;
+
+identity : a -> a;
+identity x = x;
+
+pair = Pair { first: 1, second: "one" };
+pair2 = Pair { first: "two", second: 2 };
+swapped = swap pair;
+boxed = Box { value: 7 };
+nested = Nested { pair: pair };
+listBox = ListBox { items: [1, 2, 3] };
+fnBox = Fn { f: inc };
+map = Map { entries: [Pair { first: "a", second: 1 }] };
+
+impure {
+  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+
+  check "generic field access" (unbox boxed == 7);
+  check "generic field access on a struct" (pairFirst pair == 1);
+  check "generic swap" (swapped.first == "one");
+  check "generic swap second field" (swapped.second == 1);
+  check "nested generic field access" (nestedFirst nested == 1);
+  check "generic struct with a list field" (listHead listBox == 1);
+  check "generic struct with a list field equality" (listBox == ListBox { items: [1, 2, 3] });
+  check "type application with an arrow argument" (applyBox fnBox == 42);
+  check "Map Str Int" (mapFirstKey map == "a");
+  check "generic enum declaration and application" (hasValue Maybe.Just);
+  check "generic enum through a generic function" (hasValue (maybeId Maybe.Just));
+  check "generic enum equality" (eqMaybe Maybe.Just Maybe.Just);
+  check "generic enum inequality" (!(eqMaybe Maybe.Just Maybe.Nothing));
+  check "generic identity at a generic struct type" (identity pair == pair);
+  check "generic identity at another instantiation" (identity pair2 == pair2);
+  check "generic function at two instantiations" (swap (swap pair) == pair);
+  check "generic struct equality" (Pair { first: 1, second: 2 } == Pair { first: 1, second: 2 });
+  check "generic struct inequality" (Pair { first: 1, second: 2 } != Pair { first: 1, second: 3 });
+  check "nested generic struct equality" (nested == Nested { pair: Pair { first: 1, second: "one" } });
+  check "same generic struct nested at another instantiation" (Box { value: Box { value: 1 } } == Box { value: Box { value: 1 } });
+  check "same generic struct nested inequality" (Box { value: Box { value: 1 } } != Box { value: Box { value: 2 } });
+  check "generic box equality" (Box { value: "x" } == Box { value: "x" });
+};

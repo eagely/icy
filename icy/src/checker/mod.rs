@@ -133,18 +133,28 @@ impl<'a> Checker<'a> {
 
                     self.env.borrow_mut().set_mono(*sym, self_type);
                 }
-                ResolvedStmt::Enum { name, items } => {
+                ResolvedStmt::Enum {
+                    name,
+                    params,
+                    items,
+                } => {
                     self.type_defs.insert(
                         *name,
                         TypeDef::Enum {
+                            params: params.clone(),
                             variants: items.clone(),
                         },
                     );
                 }
-                ResolvedStmt::Struct { name, fields } => {
+                ResolvedStmt::Struct {
+                    name,
+                    params,
+                    fields,
+                } => {
                     self.type_defs.insert(
                         *name,
                         TypeDef::Struct {
+                            params: params.clone(),
                             fields: fields
                                 .iter()
                                 .map(|(field, ty)| (*field, ty.node.clone()))
@@ -155,6 +165,14 @@ impl<'a> Checker<'a> {
                 ResolvedStmt::Expr(_) | ResolvedStmt::Impure(_) => {}
             }
         }
+    }
+
+    fn fresh_named(&self, owner: SymbolId) -> Type {
+        let arity = self
+            .type_defs
+            .get(&owner)
+            .map_or(0, |type_def| type_def.params().len());
+        Type::Named(owner, (0..arity).map(|_| Type::fresh()).collect())
     }
 
     fn scheme_from_declaration(sig: &Located<Signature>) -> Scheme {
@@ -446,6 +464,7 @@ impl<'a> Checker<'a> {
     }
 
     fn bind_pattern(
+        &self,
         pattern: &Located<Pat>,
         ty: Type,
         bound: &mut HashMap<SymbolId, Type>,
@@ -470,15 +489,15 @@ impl<'a> Checker<'a> {
                     elements: Box::new(elem_type.clone()),
                 };
                 ty.unify(&list_type, pattern.loc, symbols)?;
-                Self::bind_pattern(x, elem_type, bound, symbols)?;
-                Self::bind_pattern(xs, list_type, bound, symbols)
+                self.bind_pattern(x, elem_type, bound, symbols)?;
+                self.bind_pattern(xs, list_type, bound, symbols)
             }
-            Pat::Ctor { owner, .. } => ty.unify(&Type::Named(*owner), pattern.loc, symbols),
+            Pat::Ctor { owner, .. } => ty.unify(&self.fresh_named(*owner), pattern.loc, symbols),
             Pat::Group { patterns } => {
                 let mut merged: HashMap<SymbolId, Type> = HashMap::new();
                 for alt in patterns {
                     let mut alt_bound = HashMap::new();
-                    Self::bind_pattern(alt, ty.clone(), &mut alt_bound, symbols)?;
+                    self.bind_pattern(alt, ty.clone(), &mut alt_bound, symbols)?;
                     for (sym, t) in alt_bound {
                         match merged.get(&sym) {
                             Some(existing) => existing.unify(&t, pattern.loc, symbols)?,
@@ -701,7 +720,7 @@ impl<'a> Checker<'a> {
 
                 self.env = TypeEnv::child_of(parent_env.clone());
                 let mut bound = HashMap::new();
-                Self::bind_pattern(&pattern, param_type.clone(), &mut bound, self.symbols)?;
+                self.bind_pattern(&pattern, param_type.clone(), &mut bound, self.symbols)?;
                 for (name, ty) in bound {
                     self.env.borrow_mut().set_mono(name, ty);
                 }
@@ -752,8 +771,8 @@ impl<'a> Checker<'a> {
                 }
             }
             ResolvedExpr::StructLit { owner, fields } => {
-                let declared = match self.type_defs.get(&owner) {
-                    Some(TypeDef::Struct { fields }) => fields.clone(),
+                let (params, declared) = match self.type_defs.get(&owner) {
+                    Some(TypeDef::Struct { params, fields }) => (params.clone(), fields.clone()),
                     _ => {
                         return err!(
                             ErrorKind::UnsupportedExpr,
@@ -762,6 +781,10 @@ impl<'a> Checker<'a> {
                         );
                     }
                 };
+                let mapping: HashMap<TypeVar, Type> = params
+                    .iter()
+                    .map(|param| (param.clone(), Type::fresh()))
+                    .collect();
 
                 let mut provided: HashMap<String, Located<ResolvedExpr>> =
                     HashMap::with_capacity(fields.len());
@@ -802,22 +825,29 @@ impl<'a> Checker<'a> {
                         );
                     };
                     let value = self.infer_expr(value)?;
-                    value.node.ty.unify(field_type, value.loc, self.symbols)?;
+                    value.node.ty.unify(
+                        &field_type.substitute(&mapping),
+                        value.loc,
+                        self.symbols,
+                    )?;
                     typed.push(value);
                 }
 
                 (
                     TypedExprKind::StructLit { fields: typed },
-                    Type::Named(owner),
+                    Type::Named(
+                        owner,
+                        params.iter().map(|param| mapping[param].clone()).collect(),
+                    ),
                 )
             }
             ResolvedExpr::Ctor { owner, tag, .. } => {
-                (TypedExprKind::Ctor { tag }, Type::Named(owner))
+                (TypedExprKind::Ctor { tag }, self.fresh_named(owner))
             }
             ResolvedExpr::Field { object, field } => {
                 let object = Box::new(self.infer_expr(*object)?);
-                let owner = match object.node.ty.zonk() {
-                    Type::Named(owner) => owner,
+                let (owner, type_args) = match object.node.ty.zonk() {
+                    Type::Named(owner, args) => (owner, args),
                     other => {
                         return err!(
                             ErrorKind::TypeMismatch,
@@ -830,8 +860,8 @@ impl<'a> Checker<'a> {
                         );
                     }
                 };
-                let declared = match self.type_defs.get(&owner) {
-                    Some(TypeDef::Struct { fields }) => fields.clone(),
+                let (params, declared) = match self.type_defs.get(&owner) {
+                    Some(TypeDef::Struct { params, fields }) => (params.clone(), fields.clone()),
                     _ => {
                         return err!(
                             ErrorKind::UnsupportedExpr,
@@ -843,9 +873,11 @@ impl<'a> Checker<'a> {
                         );
                     }
                 };
+                let mapping: HashMap<TypeVar, Type> = params.into_iter().zip(type_args).collect();
                 let Some((index, field_type)) =
                     declared.iter().enumerate().find_map(|(index, (sym, ty))| {
-                        (self.symbols[*sym].node == field.node).then(|| (index, ty.clone()))
+                        (self.symbols[*sym].node == field.node)
+                            .then(|| (index, ty.substitute(&mapping)))
                     })
                 else {
                     return err!(
@@ -916,7 +948,7 @@ impl<'a> Checker<'a> {
                     self.env = TypeEnv::child_of(fn_env.clone());
                     for (pat, param_type) in patterns.iter().zip(&param_types) {
                         let mut bound = HashMap::new();
-                        Self::bind_pattern(pat, param_type.clone(), &mut bound, self.symbols)?;
+                        self.bind_pattern(pat, param_type.clone(), &mut bound, self.symbols)?;
                         for (name, ty) in bound {
                             self.env.borrow_mut().set_mono(name, ty);
                         }

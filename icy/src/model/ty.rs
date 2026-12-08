@@ -69,7 +69,7 @@ pub enum Type {
     Arrow { param: Box<Self>, ret: Box<Self> },
     Action { ret: Box<Self> },
     List { elements: Box<Self> },
-    Named(SymbolId),
+    Named(SymbolId, Vec<Self>),
     Var(TypeVar),
 }
 impl Type {
@@ -103,6 +103,7 @@ impl Type {
             Self::List { elements } => Self::List {
                 elements: Box::new(Self::zonk(&elements)),
             },
+            Self::Named(sym, args) => Self::Named(sym, args.iter().map(Self::zonk).collect()),
             other => other,
         }
     }
@@ -113,6 +114,7 @@ impl Type {
             Self::Action { .. } => true,
             Self::Arrow { param, ret } => param.contains_action() || ret.contains_action(),
             Self::List { elements } => elements.contains_action(),
+            Self::Named(_, args) => args.iter().any(Self::contains_action),
             _ => false,
         }
     }
@@ -131,6 +133,9 @@ impl Type {
             Self::List { elements } => Self::List {
                 elements: Box::new(elements.erase_actions()),
             },
+            Self::Named(sym, args) => {
+                Self::Named(sym, args.iter().map(Self::erase_actions).collect())
+            }
             other => other,
         }
     }
@@ -159,7 +164,12 @@ impl Type {
             (Self::List { elements: e1 }, Self::List { elements: e2 }) => {
                 e1.unify(&e2, loc, symbols)
             }
-            (Self::Named(s1), Self::Named(s2)) if s1 == s2 => Ok(()),
+            (Self::Named(s1, a1), Self::Named(s2, a2)) if s1 == s2 && a1.len() == a2.len() => {
+                for (arg1, arg2) in a1.iter().zip(&a2) {
+                    arg1.unify(arg2, loc, symbols)?;
+                }
+                Ok(())
+            }
             (t1, t2) => err!(
                 ErrorKind::TypeMismatch,
                 loc,
@@ -187,6 +197,11 @@ impl Type {
             Self::List { elements } => {
                 elements.free_vars(out);
             }
+            Self::Named(_, args) => {
+                for arg in args {
+                    arg.free_vars(out);
+                }
+            }
             _ => {}
         }
     }
@@ -197,6 +212,7 @@ impl Type {
             Self::Arrow { param, ret } => param.occurs(v) || ret.occurs(v),
             Self::Action { ret } => ret.occurs(v),
             Self::List { elements } => elements.occurs(v),
+            Self::Named(_, args) => args.iter().any(|arg| arg.occurs(v)),
             _ => false,
         }
     }
@@ -214,6 +230,10 @@ impl Type {
             Self::List { elements } => Self::List {
                 elements: Box::new(elements.substitute(mapping)),
             },
+            Self::Named(sym, args) => Self::Named(
+                *sym,
+                args.iter().map(|arg| arg.substitute(mapping)).collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -264,7 +284,19 @@ impl Display for DisplayType<'_> {
             },
             Type::Action { ret } => write!(f, "Action<{}>", ret.display(symbols)),
             Type::List { elements } => write!(f, "List<{}>", elements.display(symbols)),
-            Type::Named(sym) => write!(f, "{}", symbols[*sym].node),
+            Type::Named(sym, args) => {
+                write!(f, "{}", symbols[*sym].node)?;
+                for arg in args {
+                    let needs_parens = matches!(arg, Type::Arrow { .. })
+                        || matches!(arg, Type::Named(_, args) if !args.is_empty());
+                    if needs_parens {
+                        write!(f, " ({})", arg.display(symbols))?;
+                    } else {
+                        write!(f, " {}", arg.display(symbols))?;
+                    }
+                }
+                Ok(())
+            }
             Type::Var(_) => write!(f, "'t"),
         }
     }

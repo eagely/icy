@@ -124,43 +124,51 @@ impl Resolver<'_> {
             }
             SourceStmt::Enum {
                 name,
+                params,
                 variants: items,
             } => {
                 let sym = self.scopes[self.current]
                     .get(&name.node)
                     .unwrap_or_ice(name.loc, "enum was not hoisted correctly");
+                let params = params.iter().map(|_| TypeVar::fresh()).collect();
                 let items = items
                     .into_iter()
                     .map(|item| self.lookup_member(sym, &item))
                     .collect::<Result<Vec<_>>>()?;
 
-                ResolvedStmt::Enum { name: sym, items }
+                ResolvedStmt::Enum {
+                    name: sym,
+                    params,
+                    items,
+                }
             }
-            SourceStmt::Struct { name, fields } => {
+            SourceStmt::Struct {
+                name,
+                params,
+                fields,
+            } => {
                 let sym = self.scopes[self.current]
                     .get(&name.node)
                     .unwrap_or_ice(name.loc, "struct was not hoisted correctly");
-                let mut vars = HashMap::new();
+                let mut vars: HashMap<String, TypeVar> = params
+                    .iter()
+                    .map(|param| (param.node.clone(), TypeVar::fresh()))
+                    .collect();
                 let mut resolved_fields = Vec::with_capacity(fields.len());
                 for (field, ty) in fields {
-                    if ty.node.contains_var() {
-                        return err!(
-                            ErrorKind::UnsupportedExpr,
-                            ty.loc,
-                            format!(
-                                "Generic struct fields are not supported yet (`{}` is a type variable)",
-                                field.node
-                            )
-                        );
-                    }
                     let field = self.lookup_member(sym, &field)?;
                     let type_loc = ty.loc;
-                    let ty = self.resolve_type(ty, &mut vars)?.at(type_loc);
+                    let ty = self.resolve_type(ty, &mut vars, false)?.at(type_loc);
                     resolved_fields.push((field, ty));
                 }
+                let params = params
+                    .iter()
+                    .map(|param| vars[&param.node].clone())
+                    .collect();
 
                 ResolvedStmt::Struct {
                     name: sym,
+                    params,
                     fields: resolved_fields,
                 }
             }
@@ -229,7 +237,7 @@ impl Resolver<'_> {
             },
             SourceExpr::StructLit { path, fields } => {
                 let owner = self.resolve_type_path(&path, loc)?;
-                if !matches!(self.table.info[&owner].kind, Symbol::Struct) {
+                if !matches!(self.table.info[&owner].kind, Symbol::Struct { .. }) {
                     return err!(
                         ErrorKind::UnsupportedExpr,
                         loc,
@@ -292,8 +300,18 @@ impl Resolver<'_> {
                     }
                     declared.insert(name.node.clone(), signature.clone().at(name.loc));
                 }
-                SourceStmt::Enum { name, variants } => {
-                    let owner = self.define(name, Symbol::Enum)?;
+                SourceStmt::Enum {
+                    name,
+                    params,
+                    variants,
+                } => {
+                    check_unique_params(params)?;
+                    let owner = self.define(
+                        name,
+                        Symbol::Enum {
+                            arity: params.len(),
+                        },
+                    )?;
                     if at_root {
                         self.interface.items.insert(name.node.clone(), owner);
                     }
@@ -303,8 +321,18 @@ impl Resolver<'_> {
                         self.define_member(owner, variant, Symbol::Variant { tag })?;
                     }
                 }
-                SourceStmt::Struct { name, fields } => {
-                    let owner = self.define(name, Symbol::Struct)?;
+                SourceStmt::Struct {
+                    name,
+                    params,
+                    fields,
+                } => {
+                    check_unique_params(params)?;
+                    let owner = self.define(
+                        name,
+                        Symbol::Struct {
+                            arity: params.len(),
+                        },
+                    )?;
                     if at_root {
                         self.interface.items.insert(name.node.clone(), owner);
                     }
@@ -442,7 +470,7 @@ impl Resolver<'_> {
                 }
                 Ok(object.node)
             }
-            Symbol::Enum => {
+            Symbol::Enum { .. } => {
                 let Some((variant, extra)) = rest.split_first() else {
                     return err!(
                         ErrorKind::UnsupportedExpr,
@@ -532,7 +560,7 @@ impl Resolver<'_> {
         }
 
         let (owner, rest) = self.resolve_prefix(path, loc)?;
-        if !matches!(self.table.info[&owner].kind, Symbol::Enum) {
+        if !matches!(self.table.info[&owner].kind, Symbol::Enum { .. }) {
             return err!(
                 ErrorKind::UnsupportedExpr,
                 loc,
@@ -747,7 +775,7 @@ impl Resolver<'_> {
             );
         }
         match self.table.info[&sym].kind {
-            Symbol::BuiltinType(_) | Symbol::Enum | Symbol::Struct => Ok(sym),
+            Symbol::BuiltinType(_) | Symbol::Enum { .. } | Symbol::Struct { .. } => Ok(sym),
             ref other => err!(
                 ErrorKind::InvalidIdentifier,
                 loc,
@@ -764,29 +792,76 @@ impl Resolver<'_> {
         &self,
         ty: Located<SourceType>,
         vars: &mut HashMap<String, TypeVar>,
+        allow_implicit_vars: bool,
     ) -> Result<Type> {
         let loc = ty.loc;
         match ty.node {
-            SourceType::Named(path) => {
+            SourceType::Named { path, args } => {
                 let sym = self.resolve_type_path(&path, loc)?;
-                match self.table.info[&sym].kind {
-                    Symbol::BuiltinType(builtin) => Ok(builtin.to_type()),
-                    Symbol::Enum | Symbol::Struct => Ok(Type::Named(sym)),
-                    _ => unreachable!("resolve_type_path only returns types"),
-                }
+                let args = args
+                    .into_iter()
+                    .map(|arg| self.resolve_type(arg, vars, allow_implicit_vars))
+                    .collect::<Result<Vec<_>>>()?;
+                self.named_type(sym, args, loc)
             }
             SourceType::Unit => Ok(Type::Unit),
             SourceType::Var(name) => {
-                let var = vars.entry(name.node).or_insert_with(TypeVar::fresh);
-                Ok(Type::Var(var.clone()))
+                if !allow_implicit_vars && !vars.contains_key(&name.node) {
+                    return err!(
+                        ErrorKind::InvalidIdentifier,
+                        name.loc,
+                        format!(
+                            "Unknown type variable `{}`; declare it after the type name",
+                            name.node
+                        )
+                    );
+                }
+                let var = vars
+                    .entry(name.node)
+                    .or_insert_with(TypeVar::fresh)
+                    .clone();
+                Ok(Type::Var(var))
             }
             SourceType::List(elements) => Ok(Type::List {
-                elements: Box::new(self.resolve_type(*elements, vars)?),
+                elements: Box::new(self.resolve_type(*elements, vars, allow_implicit_vars)?),
             }),
             SourceType::Arrow { param, ret } => Ok(Type::Arrow {
-                param: Box::new(self.resolve_type(*param, vars)?),
-                ret: Box::new(self.resolve_type(*ret, vars)?),
+                param: Box::new(self.resolve_type(*param, vars, allow_implicit_vars)?),
+                ret: Box::new(self.resolve_type(*ret, vars, allow_implicit_vars)?),
             }),
+        }
+    }
+
+    fn named_type(&self, sym: SymbolId, args: Vec<Type>, loc: Loc) -> Result<Type> {
+        let name = &self.table.names[sym].node;
+        match self.table.info[&sym].kind {
+            Symbol::BuiltinType(builtin) => {
+                if args.is_empty() {
+                    Ok(builtin.to_type())
+                } else {
+                    err!(
+                        ErrorKind::InvalidArguments,
+                        loc,
+                        format!("`{name}` does not take type arguments")
+                    )
+                }
+            }
+            Symbol::Enum { arity } | Symbol::Struct { arity } => {
+                if args.len() == arity {
+                    Ok(Type::Named(sym, args))
+                } else {
+                    err!(
+                        ErrorKind::InvalidArguments,
+                        loc,
+                        format!(
+                            "`{name}` expects {arity} type argument{}, found {}",
+                            if arity == 1 { "" } else { "s" },
+                            args.len()
+                        )
+                    )
+                }
+            }
+            _ => unreachable!("resolve_type_path only returns types"),
         }
     }
 
@@ -799,11 +874,14 @@ impl Resolver<'_> {
             .into_iter()
             .map(|param| {
                 let loc = param.loc;
-                self.resolve_type(param, &mut vars).map(|ty| ty.at(loc))
+                self.resolve_type(param, &mut vars, true)
+                    .map(|ty| ty.at(loc))
             })
             .collect::<Result<Vec<_>>>()?;
         let ret_loc = sig.node.ret.loc;
-        let ret = self.resolve_type(sig.node.ret, &mut vars)?.at(ret_loc);
+        let ret = self
+            .resolve_type(sig.node.ret, &mut vars, true)?
+            .at(ret_loc);
         Ok(Signature { params, ret }.at(loc))
     }
 }
@@ -813,6 +891,20 @@ fn display_path(path: &[Located<String>]) -> String {
         .map(|segment| segment.node.as_str())
         .collect::<Vec<_>>()
         .join(".")
+}
+
+fn check_unique_params(params: &[Located<String>]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for param in params {
+        if !seen.insert(&param.node) {
+            return err!(
+                ErrorKind::DuplicateName,
+                param.loc,
+                format!("Type parameter `{}` is declared more than once", param.node)
+            );
+        }
+    }
+    Ok(())
 }
 
 fn collect_binders(pat: &Located<SourcePat>) -> Result<Vec<Located<String>>> {

@@ -18,10 +18,12 @@ pub enum SourceStmt {
     Impure(Vec<Located<Self>>),
     Enum {
         name: Located<String>,
+        params: Vec<Located<String>>,
         variants: Vec<Located<String>>,
     },
     Struct {
         name: Located<String>,
+        params: Vec<Located<String>>,
         fields: Vec<(Located<String>, Located<SourceType>)>,
     },
     Use {

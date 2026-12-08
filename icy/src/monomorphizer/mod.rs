@@ -693,7 +693,10 @@ fn to_mono_type(ty: &Type, subst: &HashMap<TypeVar, MonoType>) -> MonoType {
         Type::List { elements } => MonoType::List {
             elements: Box::new(to_mono_type(&elements, subst)),
         },
-        Type::Named(sym) => MonoType::Named(sym),
+        Type::Named(sym, args) => MonoType::Named(
+            sym,
+            args.iter().map(|arg| to_mono_type(arg, subst)).collect(),
+        ),
     }
 }
 
@@ -703,7 +706,8 @@ fn contains_var(ty: &Type) -> bool {
         Type::Arrow { param, ret } => contains_var(param) || contains_var(ret),
         Type::Action { ret } => contains_var(ret),
         Type::List { elements } => contains_var(elements),
-        Type::Bool | Type::Float | Type::Int | Type::Str | Type::Unit | Type::Named(_) => false,
+        Type::Named(_, args) => args.iter().any(contains_var),
+        Type::Bool | Type::Float | Type::Int | Type::Str | Type::Unit => false,
     }
 }
 
@@ -720,7 +724,13 @@ fn unify_one(generic: &Type, concrete: &MonoType, subst: &mut HashMap<TypeVar, M
             unify_one(&gr, cr, subst);
         }
         (Type::List { elements: g }, MonoType::List { elements: c }) => unify_one(&g, c, subst),
-        (Type::Named(g), MonoType::Named(c)) => assert_eq!(g, *c, "conflicting named types"),
+        (Type::Named(g, gargs), MonoType::Named(c, cargs)) => {
+            assert_eq!(g, *c, "conflicting named types");
+            assert_eq!(gargs.len(), cargs.len(), "conflicting type argument counts");
+            for (generic, concrete) in gargs.iter().zip(cargs) {
+                unify_one(generic, concrete, subst);
+            }
+        }
         (Type::Bool, MonoType::Bool)
         | (Type::Int, MonoType::Int)
         | (Type::Float, MonoType::Float)

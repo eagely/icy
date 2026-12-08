@@ -3,7 +3,10 @@ use std::fmt::{self, Display, Formatter};
 
 #[derive(Debug, Clone)]
 pub enum SourceType {
-    Named(Vec<Located<String>>),
+    Named {
+        path: Vec<Located<String>>,
+        args: Vec<Located<Self>>,
+    },
     Unit,
     Var(Located<String>),
     List(Box<Located<Self>>),
@@ -13,26 +16,25 @@ pub enum SourceType {
     },
 }
 
-impl SourceType {
-    pub fn contains_var(&self) -> bool {
-        match self {
-            Self::Var(_) => true,
-            Self::List(elements) => elements.node.contains_var(),
-            Self::Arrow { param, ret } => param.node.contains_var() || ret.node.contains_var(),
-            Self::Named(_) | Self::Unit => false,
-        }
-    }
-}
-
 impl Display for SourceType {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Named(path) => {
+            Self::Named { path, args } => {
                 for (i, segment) in path.iter().enumerate() {
                     if i > 0 {
                         write!(f, ".")?;
                     }
                     write!(f, "{}", segment.node)?;
+                }
+                for arg in args {
+                    write!(f, " ")?;
+                    match &arg.node {
+                        Self::Arrow { .. } => write!(f, "({})", arg.node)?,
+                        Self::Named { args, .. } if !args.is_empty() => {
+                            write!(f, "({})", arg.node)?;
+                        }
+                        _ => write!(f, "{}", arg.node)?,
+                    }
                 }
                 Ok(())
             }
