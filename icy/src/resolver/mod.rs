@@ -20,7 +20,8 @@ pub use symbol::{Symbol, SymbolTable, Symbols};
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
     err,
-    model::{Loc, Located, LocatedExt as _, Pat, Type, TypeVar},
+    intrinsics::Intrinsic,
+    model::{Lit, Loc, Located, LocatedExt as _, Pat, Type, TypeVar},
     parser::{Clause, SourceExpr, SourcePat, SourceSignature, SourceStmt, SourceType},
     resolver::{
         ids::ScopeId,
@@ -209,10 +210,51 @@ impl Resolver<'_> {
                 op,
                 right: Box::new(self.resolve_expr(*right)?),
             },
-            SourceExpr::Call { function, arg } => ResolvedExpr::Call {
-                function: Box::new(self.resolve_expr(*function)?),
-                arg: Box::new(self.resolve_expr(*arg)?),
-            },
+            SourceExpr::Call { function, arg } => {
+                let function = self.resolve_expr(*function)?;
+                let is_assert = matches!(
+                    &function.node,
+                    ResolvedExpr::Ident(sym)
+                        if self.table.intrinsics.get(&Intrinsic::Assert) == Some(sym)
+                );
+
+                if is_assert {
+                    let source = format!("{}", crate::parser::Pretty(&arg.node));
+                    let condition = self.resolve_expr(*arg)?;
+                    let print = ResolvedExpr::Call {
+                        function: Box::new(
+                            ResolvedExpr::Ident(self.table.intrinsics[&Intrinsic::Println]).at(loc),
+                        ),
+                        arg: Box::new(
+                            ResolvedExpr::Lit(Lit::Str(format!("assertion failed: {source}")))
+                                .at(loc),
+                        ),
+                    }
+                    .at(loc);
+                    let exit = ResolvedExpr::Call {
+                        function: Box::new(
+                            ResolvedExpr::Ident(self.table.intrinsics[&Intrinsic::Exit]).at(loc),
+                        ),
+                        arg: Box::new(ResolvedExpr::Lit(Lit::Int(1)).at(loc)),
+                    }
+                    .at(loc);
+                    ResolvedExpr::If {
+                        branches: vec![(condition, ResolvedExpr::Lit(Lit::Unit).at(loc))],
+                        otherwise: Box::new(
+                            ResolvedExpr::Block {
+                                stmts: vec![ResolvedStmt::Expr(print.node).at(loc)],
+                                result: Box::new(exit),
+                            }
+                            .at(loc),
+                        ),
+                    }
+                } else {
+                    ResolvedExpr::Call {
+                        function: Box::new(function),
+                        arg: Box::new(self.resolve_expr(*arg)?),
+                    }
+                }
+            }
             SourceExpr::If {
                 branches,
                 otherwise,

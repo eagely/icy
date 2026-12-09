@@ -1,7 +1,7 @@
 use crate::{
     checker::{Constraint, GenericSignature, Scheme},
-    cir::{CirExpr, CirExprKind},
-    model::{Loc, Located, LocatedExt as _, Type, TypeVar},
+    cir::{CirExpr, CirExprKind, CirStmt},
+    model::{Lit, Loc, Located, LocatedExt as _, Type, TypeVar},
 };
 
 /// An intrinsic is a function that cannot be defined in standard Icy source
@@ -22,6 +22,7 @@ pub enum Intrinsic {
     Split,
     StrToInt,
     IntToStr,
+    Assert,
 }
 
 pub struct IntrinsicDefinition {
@@ -43,6 +44,7 @@ impl Intrinsic {
         Self::Split,
         Self::StrToInt,
         Self::IntToStr,
+        Self::Assert,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Intrinsic {
             Self::Split => "split",
             Self::StrToInt => "str_to_int",
             Self::IntToStr => "int_to_str",
+            Self::Assert => "assert",
         }
     }
 
@@ -170,6 +173,15 @@ impl Intrinsic {
                 Type::Arrow {
                     param: Box::new(Type::Int),
                     ret: Box::new(Type::Str),
+                },
+            ),
+            Self::Assert => (
+                vec![],
+                Type::Arrow {
+                    param: Box::new(Type::Bool),
+                    ret: Box::new(Type::Action {
+                        ret: Box::new(Type::Unit),
+                    }),
                 },
             ),
         };
@@ -287,6 +299,16 @@ impl Intrinsic {
                 )
                 .at(loc)
             }
+            Self::Assert => {
+                let condition =
+                    CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                let message = CirExpr::new(
+                    CirExprKind::Lit(Lit::Str("assertion failed".to_string())),
+                    Type::Str,
+                )
+                .at(loc);
+                assert_failure(condition, message, signature.ret.clone(), loc)
+            }
         };
 
         IntrinsicDefinition { signature, body }
@@ -357,6 +379,51 @@ impl Intrinsic {
                 params: vec![Type::Int],
                 ret: Type::Str,
             },
+            Self::Assert => GenericSignature {
+                params: vec![Type::Bool],
+                ret: Type::Unit,
+            },
         }
     }
+}
+
+fn assert_failure(
+    condition: Located<CirExpr>,
+    message: Located<CirExpr>,
+    ret: Type,
+    loc: Loc,
+) -> Located<CirExpr> {
+    let success = CirExpr::new(CirExprKind::Lit(Lit::Unit), ret.clone()).at(loc);
+    let print = CirExpr::new(
+        CirExprKind::Print {
+            value: Box::new(message),
+            newline: true,
+        },
+        ret.clone(),
+    )
+    .at(loc);
+    let exit = CirExpr::new(
+        CirExprKind::Exit(Box::new(
+            CirExpr::new(CirExprKind::Lit(Lit::Int(1)), Type::Int).at(loc),
+        )),
+        ret.clone(),
+    )
+    .at(loc);
+    let fail = CirExpr::new(
+        CirExprKind::Block {
+            stmts: vec![CirStmt::Expr(print.node).at(loc)],
+            result: Box::new(exit),
+        },
+        ret.clone(),
+    )
+    .at(loc);
+
+    CirExpr::new(
+        CirExprKind::If {
+            branches: vec![(condition, success)],
+            otherwise: Box::new(fail),
+        },
+        ret,
+    )
+    .at(loc)
 }

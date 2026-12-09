@@ -30,4 +30,6 @@ impure {
 
   inc x = x + 1;
   println inc;
+
+  assert (1 == 2);
 };
