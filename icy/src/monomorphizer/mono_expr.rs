@@ -105,6 +105,7 @@ pub enum MonoExprKind {
     Sleep {
         seconds: Box<Located<MonoExpr>>,
     },
+    Exit(Box<Located<MonoExpr>>),
     Len(Box<Located<MonoExpr>>),
     Slice {
         value: Box<Located<MonoExpr>>,

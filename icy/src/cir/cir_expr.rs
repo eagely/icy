@@ -83,6 +83,7 @@ pub enum CirExprKind {
     Sleep {
         seconds: Box<Located<CirExpr>>,
     },
+    Exit(Box<Located<CirExpr>>),
     Len(Box<Located<CirExpr>>),
     Slice {
         value: Box<Located<CirExpr>>,

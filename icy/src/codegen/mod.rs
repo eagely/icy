@@ -593,6 +593,7 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             MonoExprKind::Readln => Ok(self.codegen_readln_intrinsic(*loc)),
             MonoExprKind::Readfile(path) => self.codegen_readfile_intrinsic(path, *loc),
             MonoExprKind::Sleep { seconds } => self.codegen_sleep_intrinsic(seconds, *loc),
+            MonoExprKind::Exit(code) => self.codegen_exit_intrinsic(code, *loc),
             MonoExprKind::Len(value) => self.codegen_len_intrinsic(value, *loc),
             MonoExprKind::Slice { value, start, end } => {
                 self.codegen_slice_intrinsic(value, start, end, *loc)
@@ -1812,6 +1813,16 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         Ok(self.llvm_type_of(&MonoType::Unit).const_zero())
     }
 
+    fn codegen_exit_intrinsic(
+        &mut self,
+        code: &Located<MonoExpr>,
+        loc: Loc,
+    ) -> Result<BasicValueEnum<'ctx>> {
+        let code = self.codegen_expr(code)?;
+        self.call_runtime_discard("exit_process", &[code.into()], loc);
+        Ok(self.llvm_type_of(&MonoType::Unit).const_zero())
+    }
+
     fn codegen_len_intrinsic(
         &mut self,
         value: &Located<MonoExpr>,
@@ -2762,6 +2773,11 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         self.module
             .add_function("sleep", unit_type.fn_type(&[i64_type.into()], false), None);
         self.module.add_function(
+            "exit_process",
+            unit_type.fn_type(&[i64_type.into()], false),
+            None,
+        );
+        self.module.add_function(
             "cons_alloc",
             ptr_type.fn_type(&[ptr_type.into(), ptr_type.into()], false),
             None,
@@ -2956,6 +2972,7 @@ fn collect_free_vars(
         | MonoExprKind::Field { object: expr, .. }
         | MonoExprKind::IsTag { expr, .. }
         | MonoExprKind::Len(expr)
+        | MonoExprKind::Exit(expr)
         | MonoExprKind::StrToInt(expr)
         | MonoExprKind::IntToStr(expr) => {
             collect_free_vars(&expr.node, bound, inner, out, seen);

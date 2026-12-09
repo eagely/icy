@@ -183,6 +183,10 @@ fn write_expr(
             write_expr(f, syms, &seconds.node, depth, 1)?;
             write!(f, ")")?;
         }
+        CirExprKind::Exit(code) => {
+            write!(f, "exit ")?;
+            write_expr(f, syms, &code.node, depth, 1)?;
+        }
         CirExprKind::Len(value) => {
             write!(f, "strlen ")?;
             write_expr(f, syms, &value.node, depth, 1)?;

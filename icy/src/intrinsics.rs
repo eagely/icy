@@ -16,6 +16,7 @@ pub enum Intrinsic {
     Readln,
     Readfile,
     Sleep,
+    Exit,
     Len,
     Slice,
     Split,
@@ -36,6 +37,7 @@ impl Intrinsic {
         Self::Readln,
         Self::Readfile,
         Self::Sleep,
+        Self::Exit,
         Self::Len,
         Self::Slice,
         Self::Split,
@@ -51,6 +53,7 @@ impl Intrinsic {
             Self::Readln => "readln",
             Self::Readfile => "readfile",
             Self::Sleep => "sleep",
+            Self::Exit => "exit",
             Self::Len => "len",
             Self::Slice => "slice",
             Self::Split => "split",
@@ -103,6 +106,15 @@ impl Intrinsic {
                 },
             ),
             Self::Sleep => (
+                vec![],
+                Type::Arrow {
+                    param: Box::new(Type::Int),
+                    ret: Box::new(Type::Action {
+                        ret: Box::new(Type::Unit),
+                    }),
+                },
+            ),
+            Self::Exit => (
                 vec![],
                 Type::Arrow {
                     param: Box::new(Type::Int),
@@ -218,6 +230,10 @@ impl Intrinsic {
                 )
                 .at(loc)
             }
+            Self::Exit => {
+                let code = CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
+                CirExpr::new(CirExprKind::Exit(Box::new(code)), signature.ret.clone()).at(loc)
+            }
             Self::Len => {
                 let value =
                     CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
@@ -306,6 +322,10 @@ impl Intrinsic {
                 ret: Type::Str,
             },
             Self::Sleep => GenericSignature {
+                params: vec![Type::Int],
+                ret: Type::Unit,
+            },
+            Self::Exit => GenericSignature {
                 params: vec![Type::Int],
                 ret: Type::Unit,
             },

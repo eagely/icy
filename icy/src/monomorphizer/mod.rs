@@ -405,6 +405,9 @@ impl<'a> Monomorphizer<'a> {
             CirExprKind::Sleep { seconds } => MonoExprKind::Sleep {
                 seconds: Box::new(self.rewrite_expr(*seconds, subst)),
             },
+            CirExprKind::Exit(code) => {
+                MonoExprKind::Exit(Box::new(self.rewrite_expr(*code, subst)))
+            }
             CirExprKind::Len(value) => {
                 MonoExprKind::Len(Box::new(self.rewrite_expr(*value, subst)))
             }
@@ -640,6 +643,7 @@ impl TemplateSplitter {
             CirExprKind::Sleep { seconds } => CirExprKind::Sleep {
                 seconds: Box::new(self.expr(*seconds)),
             },
+            CirExprKind::Exit(code) => CirExprKind::Exit(Box::new(self.expr(*code))),
             CirExprKind::Len(value) => CirExprKind::Len(Box::new(self.expr(*value))),
             CirExprKind::Slice { value, start, end } => CirExprKind::Slice {
                 value: Box::new(self.expr(*value)),
