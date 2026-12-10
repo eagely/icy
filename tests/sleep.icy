@@ -1,3 +1,5 @@
 impure {
+  println "sleeping";
   sleep 1;
+  println "done";
 };

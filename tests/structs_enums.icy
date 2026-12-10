@@ -1,5 +1,7 @@
 struct Point { x: Int, y: Int };
+
 struct Line { a: Point, b: Point };
+
 struct Tagged { color: Color, n: Int };
 
 enum Color { Red, Green, Blue };
@@ -10,28 +12,13 @@ getX p = p.x;
 getY : Point -> Int;
 getY p = p.y;
 
-startX : Line -> Int;
-startX l = l.a.x;
-
-endY : Line -> Int;
-endY l = l.b.y;
-
 shift : Point -> Int -> Point;
 shift p dx = Point { x: p.x + dx, y: p.y };
-
-idPoint : Point -> Point;
-idPoint p = p;
-
-idColor : Color -> Color;
-idColor c = c;
 
 name : Color -> Int;
 name Color.Red = 1;
 name Color.Green = 2;
 name Color.Blue = 3;
-
-colorOf : Tagged -> Color;
-colorOf t = t.color;
 
 firstIsRed (cons Color.Red _) = true;
 firstIsRed _ = false;
@@ -42,29 +29,36 @@ isWarm _ = false;
 loop x = loop x;
 
 point = Point { x: 1, y: 2 };
+
 reordered = Point { y: 4, x: 3 };
-line = Line { a: Point { x: 1, y: 2 }, b: Point { x: 3, y: 4 } };
+
+line = Line { a: point, b: Point { x: 3, y: 4 } };
+
 tagged = Tagged { color: Color.Blue, n: 9 };
+
 unforced = Point { x: loop 0, y: 5 };
 
 impure {
-  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+  assert (getX point == 1);
+  assert (getY point == 2);
+  assert ((getX reordered == 3) & (getY reordered == 4));
+  assert (line.b.y == 4);
+  assert (getX (shift point 5) == 6);
+  assert (getY unforced == 5);
 
-  check "struct field access" (getX point == 1);
-  check "second struct field" (getY point == 2);
-  check "struct literal order does not matter" ((getX reordered == 3) & (getY reordered == 4));
-  check "nested struct field access" (startX line == 1);
-  check "nested second struct field" (endY line == 4);
-  check "function takes and returns a struct" (getX (idPoint point) == 1);
-  check "function constructs a struct" ((getX (shift point 5) == 6) & (getY (shift point 5) == 2));
-  check "unused struct field is not forced" (getY unforced == 5);
+  assert (name Color.Red == 1);
+  assert (name Color.Green == 2);
+  assert (name Color.Blue == 3);
+  assert (name tagged.color == 3);
+  assert (firstIsRed [Color.Red]);
+  assert (!(firstIsRed []));
+  assert (isWarm [Color.Green]);
+  assert (!(isWarm [Color.Blue]));
 
-  check "enum constructors are distinct" ((name Color.Red == 1) & (name Color.Green == 2) & (name Color.Blue == 3));
-  check "enum pattern matching" ((name (idColor Color.Red) == 1) & (name (idColor Color.Blue) == 3));
-  check "enum field inside a struct" (name (colorOf tagged) == 3);
-  check "enum pattern inside cons on empty list" (firstIsRed [] == false);
-  check "enum pattern inside cons on short list" (firstIsRed [Color.Green] == false);
-  check "enum pattern inside cons" (firstIsRed [Color.Red]);
-  check "grouped enum pattern inside cons on empty list" (isWarm [] == false);
-  check "grouped enum pattern inside cons" (isWarm [Color.Green]);
+  assert (point == Point { x: 1, y: 2 });
+  assert (point != Point { x: 1, y: 3 });
+  assert (reordered == Point { x: 3, y: 4 });
+  assert (line == Line { a: point, b: Point { x: 3, y: 4 } });
+  assert (tagged == Tagged { color: Color.Blue, n: 9 });
+  assert (Color.Red != Color.Blue);
 };

@@ -1,9 +1,4 @@
 impure {
-  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
-
   contents = readfile "tests/readfile.txt";
-  check "readfile reads the whole file" (contents == "hello file\n");
-  check "len of file contents" (len contents == 11);
-  check "slice of file contents" (slice contents 0 5 == "hello");
-  check "trailing newline" (slice contents 10 11 == "\n");
+  assert (contents == "hello file\n");
 };

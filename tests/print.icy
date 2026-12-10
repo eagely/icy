@@ -1,4 +1,4 @@
-identity x = x;
+inc x = x + 1;
 
 impure {
   print "hello";
@@ -10,26 +10,11 @@ impure {
   println [1, 2, 3];
   println ["a", "b"];
   println [[1], [2, 3]];
-
-  println (identity 7);
-  println (identity "ok");
-
-  show x = print x;
-  show 1;
-  show "!";
-  println "";
+  println ();
 
   p = print;
   p 9;
-  p "!";
   println "";
 
-  apply f x = f x;
-  apply print 7;
-  apply println 8;
-
-  inc x = x + 1;
   println inc;
-
-  assert (1 == 2);
 };

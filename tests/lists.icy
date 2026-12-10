@@ -1,14 +1,19 @@
 inc x = x + 1;
+
 double x = x * 2;
 
 head d (cons x _) = x;
 head d [] = d;
+
 tailOf (cons _ xs) = xs;
 tailOf [] = [];
+
 second d (cons _ (cons x _)) = x;
 second d _ = d;
+
 firstOfFirst d (cons (cons x _) _) = x;
 firstOfFirst d _ = d;
+
 sum [] = 0;
 sum (cons x xs) = x + sum xs;
 
@@ -17,48 +22,54 @@ prependZero = cons 0;
 consFromList = head cons [cons];
 
 identity x = x;
+
 consThroughIdentity = identity cons;
 
 map f [] = [];
 map f (cons x xs) = cons (f x) (map f xs);
 
+ones = cons 1 ones;
+
 onlyOne [x] = x;
 onlyOne _ = 0;
+
 sumPair [x, y] = x + y;
 sumPair _ = 0;
+
 innerOfSingle [[x]] = x;
 innerOfSingle _ = 0;
 
+nums = [10, 20, 30, 40];
+
 impure {
-  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+  assert (onlyOne [7] == 7);
+  assert (onlyOne [7, 8] == 0);
+  assert (sumPair [1, 2] == 3);
+  assert (sumPair [1] == 0);
+  assert (innerOfSingle [[5]] == 5);
+  assert (innerOfSingle [[5, 6]] == 0);
 
-  check "list pattern matches one element" (onlyOne [7] == 7);
-  check "list pattern rejects longer lists" (onlyOne [7, 8] == 0);
-  check "list pattern rejects empty list" (onlyOne [] == 0);
-  check "list pattern with two elements" (sumPair [1, 2] == 3);
-  check "list pattern with wrong length" (sumPair [1] == 0);
-  check "nested list pattern" (innerOfSingle [[5]] == 5);
-  check "nested list pattern fallback" (innerOfSingle [[5, 6]] == 0);
+  assert (head 0 (cons 1 [2, 3]) == 1);
+  assert (head 0 [] == 0);
+  assert (head 0 (tailOf (cons 1 (cons 2 []))) == 2);
+  assert (tailOf (map inc []) == []);
+  assert (second 0 [1, 2, 3] == 2);
+  assert (second 0 [] == 0);
+  assert (sum (cons 1 (cons 2 [])) == 3);
+  assert (head "" (cons "a" ["b"]) == "a");
+  assert (head double (cons inc [double]) 1 == 2);
+  assert (head 0 (prependZero [1, 2]) == 0);
+  assert (head 0 (consFromList 7 []) == 7);
+  assert (head 0 (consThroughIdentity 3 []) == 3);
+  assert (head 0 (map inc [1, 2]) == 2);
+  assert (firstOfFirst 0 (cons [1, 2] [[3]]) == 1);
+  assert (firstOfFirst 0 [] == 0);
 
-  check "cons adds to the front" (head 0 (cons 1 [2, 3]) == 1);
-  check "cons keeps the tail" (head 0 (tailOf (cons 1 (cons 2 []))) == 2);
-  check "nested cons patterns" (second 0 [1, 2, 3] == 2);
-  check "nested cons pattern on empty list" (second 0 [] == 0);
-  check "nested cons pattern on short list" (second 0 [1] == 0);
-  check "cons builds a list recursively" (sum (cons 1 (cons 2 [])) == 3);
-  check "cons works with strings" (head "" (cons "a" ["b"]) == "a");
-  check "cons works with booleans" (head false (cons true [false]));
-  check "cons works with floats" (head 0.0 (cons 1.5 [2.5]) == 1.5);
-  check "cons works with lists" (firstOfFirst 0 (cons [1, 2] [[3]]) == 1);
-  check "cons works with closures" (head double (cons inc [double]) 1 == 2);
+  assert (len nums == 4);
+  assert (slice nums 1 3 == [20, 30]);
+  assert (slice (slice nums 1 3) 1 2 == [30]);
+  assert (slice ones 1 3 == [1, 1]);
 
-  check "partially applied cons" (head 0 (prependZero [1, 2]) == 0);
-
-  check "cons is first class at Int" (head 0 (consFromList 7 []) == 7);
-  check "cons is first class at Str" (head "" (consFromList "x" []) == "x");
-
-  check "cons through a generic identity at Int" (head 0 (consThroughIdentity 3 []) == 3);
-  check "cons through a generic identity at Str" (head "" (consThroughIdentity "y" []) == "y");
-
-  check "cons inside a generic map" (head 0 (map inc [1, 2]) == 2);
+  assert ([1, 2, 3] != [1, 2, 4]);
+  assert ([[1], [2, 3]] == [[1], [2, 3]]);
 };

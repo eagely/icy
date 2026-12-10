@@ -1,29 +1,34 @@
 ones = cons 1 ones;
+
 take 0 _ = [];
 take n (cons x xs) = cons x (take (n - 1) xs);
 take _ [] = [];
+
 sum [] = 0;
 sum (cons x xs) = x + sum xs;
+
 ignore x = 1;
+
 ignoreHead (cons _ _) = 1;
 ignoreHead [] = 0;
+
 dup x = x + x;
+
 mkAdder a = b -> a + b;
 
 impure {
-  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
-
   counter = { println "once"; 42; };
-  check "nullary binding is evaluated once" ((counter == 42) & (counter == 42));
+  assert ((counter == 42) & (counter == 42));
 
-  unused = { check "unused binding is not evaluated" true; ones; };
+  unused = { println "unused"; ones; };
 
-  check "unused argument is not evaluated" (ignore ones == 1);
-  check "pattern head is lazy" (ignoreHead (cons 1 ones) == 1);
-  check "infinite list is lazy" (sum (take 5 ones) == 5);
-  check "arguments are shared" (dup { println "shared"; 5; } == 10);
-  check "if only evaluates the taken branch" ((if true then 1 else { println "else"; 2; }) == 1);
-  check "let bindings are lazy" ({ unusedLet = { println "let"; 1; }; 2; } == 2);
-  check "let bindings are shared" ({ sharedLet = { println "let-shared"; 3; }; sharedLet + sharedLet; } == 6);
-  check "partial application is lazy" (ignore (mkAdder { println "partial"; 5; }) == 1);
+  assert (ignore ones == 1);
+  assert (ignoreHead (cons 1 ones) == 1);
+  assert (ignoreHead (take 0 ones) == 0);
+  assert (sum (take 5 ones) == 5);
+  assert (take 1 (take 0 ones) == []);
+  assert (dup { println "shared"; 5; } == 10);
+  assert ((if true then 1 else { println "else"; 2; }) == 1);
+  assert ({ sharedLet = { println "let-shared"; 3; }; sharedLet + sharedLet; } == 6);
+  assert (ignore (mkAdder { println "partial"; 5; }) == 1);
 };

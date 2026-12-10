@@ -23,13 +23,16 @@ endif
 
 .DEFAULT_GOAL := build
 
-.PHONY: build-debug build install-debug install
+.PHONY: build-debug build install-debug install test
 
 build-debug:
 	$(LLVM_RUN) $(CARGO) build $(CARGO_FLAGS)
 
 build:
 	$(LLVM_RUN) $(CARGO) build --release $(CARGO_FLAGS)
+
+test: build-debug
+	$(LLVM_RUN) target/debug/harness
 
 install-debug: build-debug
 	@mkdir -p $(INSTALL_DIR)

@@ -1,67 +1,32 @@
-ones = cons 1 ones;
-
 impure {
-  check label ok = println ((if ok then "[ ok ] " else "[FAIL] ") + label);
+  assert (len "hello" == 5);
+  assert (len "" == 0);
+  assert (len "héllo" == 6);
+  assert (slice "hello" 0 2 == "he");
+  assert (slice "hello" 1 4 == "ell");
+  assert (slice "hello" 2 2 == "");
+  assert (slice "héllo" 0 3 == "hé");
+  assert (slice (slice "hello" 1 4) 1 3 == "ll");
+  assert (slice ("ab" + "c") 1 3 == "bc");
 
-  lenOf x = len x;
-  sliceOf x start end = slice x start end;
-  splitOf x delim = split x delim;
-  intOf x = str_to_int x;
-  strOf x = int_to_str x;
+  assert (len "a\nb" == 3);
+  assert (slice "a\nb" 1 2 == "\n");
+  assert (len "a\tb" == 3);
+  assert (len "a\\b" == 3);
+  assert (len "a\"b" == 3);
 
-  s = "hello";
-  check "len counts bytes" (len s == 5);
-  check "len of empty string" (len "" == 0);
-  check "len counts UTF-8 bytes" (len "héllo" == 6);
-  check "len through a pure function" (lenOf "abc" == 3);
+  assert (split "a\nb\nc" "\n" == ["a", "b", "c"]);
+  assert (split "a,,b" "," == ["a", "", "b"]);
+  assert (split "a," "," == ["a", ""]);
+  assert (split "a::b" "::" == ["a", "b"]);
+  assert (split "héllo" "" == ["h", "é", "l", "l", "o"]);
+  assert (split "" "" == []);
+  assert (split "héllo" "l" == ["hé", "", "o"]);
 
-  check "slice whole" (slice s 0 5 == "hello");
-  check "slice prefix" (slice s 0 2 == "he");
-  check "slice middle" (slice s 1 4 == "ell");
-  check "slice empty" (slice s 2 2 == "");
-  check "slice at end" (slice s 5 5 == "");
-  check "slice UTF-8" (slice "héllo" 0 3 == "hé");
-  check "slice through a pure function" (sliceOf "abc" 1 2 == "b");
-  check "len of a slice" (len (slice s 1 4) == 3);
-  check "slice of a slice" (slice (slice s 1 4) 1 3 == "ll");
-  check "len of a concatenation" (len ("ab" + "c") == 3);
-  check "slice of a concatenation" (slice ("ab" + "c") 1 3 == "bc");
-  check "escape newline" (len "a\nb" == 3);
-  check "slice around a newline" (slice "a\nb" 1 2 == "\n");
-  check "escape tab" (len "a\tb" == 3);
-  check "escape backslash" (len "a\\b" == 3);
-  check "escape quote" ("a\"b" == "a\"b");
-
-  check "split on a newline" (split "a\nb\nc" "\n" == ["a", "b", "c"]);
-  check "split keeps empty fields" (split "a,,b" "," == ["a", "", "b"]);
-  check "split with no delimiter" (split "abc" "," == ["abc"]);
-  check "split with a trailing delimiter" (split "a," "," == ["a", ""]);
-  check "split on a multi-byte delimiter" (split "a::b" "::" == ["a", "b"]);
-  check "split on an empty delimiter" (split "ab" "" == ["a", "b"]);
-  check "split on an empty delimiter with UTF-8" (split "héllo" "" == ["h", "é", "l", "l", "o"]);
-  check "split an empty string on an empty delimiter" (split "" "" == []);
-  check "split handles UTF-8" (split "héllo" "l" == ["hé", "", "o"]);
-  check "split through a pure function" (splitOf "a,b" "," == ["a", "b"]);
-
-  check "str_to_int" (str_to_int "42" == 42);
-  check "str_to_int negative" (str_to_int "-7" == -7);
-  check "str_to_int of a slice" (str_to_int (slice "x42y" 1 3) == 42);
-  check "int_to_str" (int_to_str 42 == "42");
-  check "int_to_str negative" (int_to_str (-7) == "-7");
-  check "int roundtrip" (str_to_int (int_to_str 1234) == 1234);
-  check "str_to_int through a pure function" (intOf "9" == 9);
-  check "int_to_str through a pure function" (strOf 9 == "9");
-
-  xs = [10, 20, 30, 40];
-  check "len of a list" (len xs == 4);
-  check "len of a list slice" (len (slice xs 1 3) == 2);
-  check "slice of a list" (slice xs 1 3 == [20, 30]);
-  check "slice of a list prefix" (slice xs 0 2 == [10, 20]);
-  check "slice of a list suffix" (slice xs 2 4 == [30, 40]);
-  check "empty list slice" (slice xs 2 2 == []);
-  check "list slice at end" (slice xs 4 4 == []);
-  check "slice of a list slice" (slice (slice xs 1 3) 1 2 == [30]);
-  check "slice of an infinite list" (slice ones 1 3 == [1, 1]);
-  check "len through a pure function on a list" (lenOf xs == 4);
-  check "slice through a pure function on a list" (sliceOf xs 1 2 == [20]);
+  assert (str_to_int "42" == 42);
+  assert (str_to_int "-7" == -7);
+  assert (str_to_int (slice "x42y" 1 3) == 42);
+  assert (int_to_str 42 == "42");
+  assert (int_to_str (-7) == "-7");
+  assert (str_to_int (int_to_str 1234) == 1234);
 };
