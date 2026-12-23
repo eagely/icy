@@ -19,7 +19,7 @@ impl<T> LocatedExt<Self> for T {
 
 impl<T: Display> Display for Located<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} at {}", self.node, self.loc)
+        Display::fmt(&self.node, f)
     }
 }
 

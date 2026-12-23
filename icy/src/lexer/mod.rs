@@ -273,7 +273,7 @@ impl Lexer {
     }
 
     fn consume_string(&mut self) -> Result<Token> {
-        let (start_row, start_col) = self.pos();
+        let start = self.loc_point();
         let mut value = String::new();
 
         while let Some(c) = self.next(1) {
@@ -306,10 +306,9 @@ impl Lexer {
             }
         }
 
-        let (end_row, end_col) = self.pos();
         err!(
             ErrorKind::UnterminatedString,
-            Loc::new(start_row, start_col, end_row, end_col),
+            start,
             "Expected a \" after this string.",
         )
     }

@@ -192,7 +192,7 @@ fn expr(f: &mut Formatter<'_>, e: &SourceExpr, prec: u8) -> fmt::Result {
                 write!(f, "(")?;
             }
             pat(f, &pattern.node, true)?;
-            write!(f, " $ ")?;
+            write!(f, " -> ")?;
             expr(f, &body.node, 0)?;
             if paren {
                 write!(f, ")")?;

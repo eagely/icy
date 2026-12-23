@@ -160,7 +160,7 @@ fn write_expr(
             write_expr(f, syms, &inner.node, depth, 1)?;
         }
         CirExprKind::Lambda { body, .. } => {
-            write!(f, "\\_ $ ")?;
+            write!(f, "\\_ -> ")?;
             write_expr(f, syms, &body.node, depth, 0)?;
         }
         CirExprKind::Cons { head, tail } => {

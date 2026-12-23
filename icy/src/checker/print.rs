@@ -126,7 +126,7 @@ fn write_expr(
         }
         TypedExprKind::Lambda { pattern, body } => {
             write_pat(f, syms, &pattern.node, true)?;
-            write!(f, " $ ")?;
+            write!(f, " -> ")?;
             write_expr(f, syms, &body.node, 0)?;
         }
         TypedExprKind::Block { stmts, result } => {
