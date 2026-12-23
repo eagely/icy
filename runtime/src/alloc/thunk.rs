@@ -1,5 +1,5 @@
 use crate::gc::gc_alloc;
-use std::{ffi::c_void, io::Write as _, ptr};
+use std::{ffi::c_void, io::Write as _, mem, ptr};
 
 /// A memoized computation.
 #[repr(C)]
@@ -49,7 +49,7 @@ pub unsafe extern "C" fn thunk_force(thunk: *mut Thunk) -> *mut c_void {
             EVALUATED => (*thunk).value,
             UNEVALUATED => {
                 (*thunk).state = EVALUATING;
-                let func: ThunkFn = std::mem::transmute((*thunk).func);
+                let func: ThunkFn = mem::transmute((*thunk).func);
                 let value = func((*thunk).env);
                 (*thunk).value = value;
                 (*thunk).state = EVALUATED;

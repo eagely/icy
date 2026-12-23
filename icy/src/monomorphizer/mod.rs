@@ -18,7 +18,10 @@ use crate::{
     model::{Loc, Located, LocatedExt as _, Type, TypeVar},
     resolver::SymbolId,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
 
 pub fn monomorphize(
     stmts: Vec<Located<CirStmt>>,
@@ -91,7 +94,7 @@ impl<'a> Monomorphizer<'a> {
             .map(|stmt| self.rewrite_stmt(stmt, &subst))
             .collect();
 
-        let mut out = std::mem::take(&mut self.generated);
+        let mut out = mem::take(&mut self.generated);
         out.extend(rewritten);
         out
     }
@@ -503,7 +506,7 @@ impl TemplateSplitter {
         Vec<Located<CirStmt>>,
     ) {
         let stmts = self.stmts(stmts, true);
-        let mut out = std::mem::take(&mut self.functions);
+        let mut out = mem::take(&mut self.functions);
         out.extend(stmts);
         (self.templates, self.concrete, out)
     }

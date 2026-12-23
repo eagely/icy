@@ -858,10 +858,7 @@ impl Resolver<'_> {
                         )
                     );
                 }
-                let var = vars
-                    .entry(name.node)
-                    .or_insert_with(TypeVar::fresh)
-                    .clone();
+                let var = vars.entry(name.node).or_insert_with(TypeVar::fresh).clone();
                 Ok(Type::Var(var))
             }
             SourceType::List(elements) => Ok(Type::List {

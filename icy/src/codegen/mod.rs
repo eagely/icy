@@ -1,7 +1,6 @@
 mod emit;
 
 pub use emit::compile_to_executable;
-use oxc_index::IndexVec;
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce},
@@ -24,9 +23,11 @@ use inkwell::{
         StructValue,
     },
 };
+use oxc_index::IndexVec;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    mem,
 };
 
 pub fn codegen<'ctx>(
@@ -71,7 +72,6 @@ struct Codegen<'sym, 'ctx> {
     clo_st: BasicTypeEnum<'ctx>,
     thunk_st: BasicTypeEnum<'ctx>,
     entry_counter: u64,
-    param_offset: usize,
 }
 
 impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
@@ -120,7 +120,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             clo_st,
             thunk_st,
             entry_counter: 0,
-            param_offset: 0,
         };
         cg.declare_runtime_functions();
         cg
@@ -354,29 +353,17 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             self.module
                 .add_function(name, ptr_type.fn_type(&[ptr_type.into()], false), None);
 
-        let saved_fn = self.current_fn;
-        let saved_offset = self.param_offset;
-        let saved_block = self.builder.get_insert_block();
-        self.current_fn = thunk;
-        self.param_offset = 0;
-        self.builder
-            .position_at_end(self.ctx.append_basic_block(thunk, "entry"));
-
-        let env = thunk
-            .get_nth_param(0)
-            .unwrap_or_ice(loc, "thunk has no environment parameter")
-            .into_pointer_value();
-        let value = compute(self, env);
-        let value = self.force_boxed(value, loc);
-        self.builder
-            .build_return(Some(&value))
-            .unwrap_or_ice(loc, "build_return failed");
-
-        self.current_fn = saved_fn;
-        self.param_offset = saved_offset;
-        if let Some(bb) = saved_block {
-            self.builder.position_at_end(bb);
-        }
+        self.in_function(thunk, |this| {
+            let env = thunk
+                .get_nth_param(0)
+                .unwrap_or_ice(loc, "thunk has no environment parameter")
+                .into_pointer_value();
+            let value = compute(this, env);
+            let value = this.force_boxed(value, loc);
+            this.builder
+                .build_return(Some(&value))
+                .unwrap_or_ice(loc, "build_return failed");
+        });
         thunk
     }
 
@@ -450,42 +437,21 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     }
 
     fn codegen_local_body(&mut self, closure: &LocalClosure<'ctx>, loc: Loc) -> Result<()> {
-        let ptr_type = self.ctx.ptr_type(AddressSpace::default());
-        let saved_vars = std::mem::take(&mut self.vars);
-        let saved_fn = self.current_fn;
-        let saved_block = self.builder.get_insert_block();
-        let saved_offset = self.param_offset;
+        self.in_function::<Result<()>>(closure.entry, |this| {
+            let env = closure
+                .entry
+                .get_nth_param(0)
+                .unwrap_or_ice(loc, "local function has no environment parameter")
+                .into_pointer_value();
+            this.bind_captured(env, closure.keys.iter().copied(), loc);
 
-        self.current_fn = closure.entry;
-        self.param_offset = 1;
-        self.builder
-            .position_at_end(self.ctx.append_basic_block(closure.entry, "entry"));
+            this.bind_local_params(closure.entry, loc);
 
-        let env = closure
-            .entry
-            .get_nth_param(0)
-            .unwrap_or_ice(loc, "local function has no environment parameter")
-            .into_pointer_value();
-        let env_types = vec![ptr_type.into(); closure.keys.len()];
-        let loaded = self.load_env(env, &env_types, loc);
-        for (key, value) in closure.keys.iter().zip(loaded) {
-            let slot = self.build_entry_alloca("captured", ptr_type.into(), loc);
-            self.builder
-                .build_store(slot, value)
-                .unwrap_or_ice(loc, "build_store failed");
-            self.vars.insert(*key, slot);
-        }
+            let ret_val = this.codegen_lazy_expr(&closure.body)?;
+            this.build_return_if_unterminated(Some(&ret_val), loc);
 
-        let ret_val = self.codegen_lazy_expr(&closure.body)?;
-        self.build_return_if_unterminated(Some(&ret_val), loc);
-
-        self.vars = saved_vars;
-        self.current_fn = saved_fn;
-        self.param_offset = saved_offset;
-        if let Some(bb) = saved_block {
-            self.builder.position_at_end(bb);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn codegen_function_body(
@@ -504,23 +470,11 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
                 "function should have been declared in the first codegen pass",
             );
 
-        let saved_vars = std::mem::take(&mut self.vars);
-        let saved_fn = self.current_fn;
-        let saved_block = self.builder.get_insert_block();
-
-        self.current_fn = func_val;
-        let entry = self.ctx.append_basic_block(func_val, "entry");
-        self.builder.position_at_end(entry);
-
-        let ret_val = self.codegen_lazy_expr(body)?;
-        self.build_return_if_unterminated(Some(&ret_val), loc);
-
-        self.vars = saved_vars;
-        self.current_fn = saved_fn;
-        if let Some(bb) = saved_block {
-            self.builder.position_at_end(bb);
-        }
-        Ok(())
+        self.in_function(func_val, |this| {
+            let ret_val = this.codegen_lazy_expr(body)?;
+            this.build_return_if_unterminated(Some(&ret_val), loc);
+            Ok(())
+        })
     }
 
     pub fn codegen_expr(&mut self, expr: &Located<MonoExpr>) -> Result<BasicValueEnum<'ctx>> {
@@ -657,48 +611,26 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         }
         let env = self.build_env(&captured, loc);
         let ptr_type = self.ctx.ptr_type(AddressSpace::default());
-        let captured_types = vec![ptr_type.into(); captured.len()];
 
         let name = self.unique_name("thunk");
         let entry =
             self.module
                 .add_function(&name, ptr_type.fn_type(&[ptr_type.into()], false), None);
 
-        let saved_vars = std::mem::take(&mut self.vars);
-        let saved_fn = self.current_fn;
-        let saved_offset = self.param_offset;
-        let saved_block = self.builder.get_insert_block();
+        self.in_function::<Result<()>>(entry, |this| {
+            let env_arg = entry
+                .get_nth_param(0)
+                .unwrap_or_ice(loc, "thunk has no environment parameter")
+                .into_pointer_value();
+            this.bind_captured(env_arg, free.iter().map(|(key, _)| *key), loc);
 
-        self.current_fn = entry;
-        self.param_offset = 0;
-        self.builder
-            .position_at_end(self.ctx.append_basic_block(entry, "entry"));
-
-        let env_arg = entry
-            .get_nth_param(0)
-            .unwrap_or_ice(loc, "thunk has no environment parameter")
-            .into_pointer_value();
-        let loaded = self.load_env(env_arg, &captured_types, loc);
-        for ((key, _), value) in free.iter().zip(loaded) {
-            let slot = self.build_entry_alloca("captured", ptr_type.into(), loc);
-            self.builder
-                .build_store(slot, value)
-                .unwrap_or_ice(loc, "build_store failed");
-            self.vars.insert(*key, slot);
-        }
-
-        let value = self.codegen_expr(expr)?;
-        let boxed = self.box_to_ptr(value, &expr.node.ty, loc);
-        self.builder
-            .build_return(Some(&boxed))
-            .unwrap_or_ice(loc, "build_return failed");
-
-        self.vars = saved_vars;
-        self.current_fn = saved_fn;
-        self.param_offset = saved_offset;
-        if let Some(bb) = saved_block {
-            self.builder.position_at_end(bb);
-        }
+            let value = this.codegen_expr(expr)?;
+            let boxed = this.box_to_ptr(value, &expr.node.ty, loc);
+            this.builder
+                .build_return(Some(&boxed))
+                .unwrap_or_ice(loc, "build_return failed");
+            Ok(())
+        })?;
 
         Ok(self.make_thunk(entry, env, loc))
     }
@@ -828,9 +760,6 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
     }
 
     fn get_param(&self, index: usize, loc: Loc) -> BasicValueEnum<'ctx> {
-        let index = index
-            .checked_add(self.param_offset)
-            .unwrap_or_ice(loc, "param index overflow");
         self.current_fn
             .get_nth_param(
                 u32::try_from(index).unwrap_or_ice(loc, "param index is larger than u32::MAX"),
@@ -1986,120 +1915,109 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
         );
         self.list_printers.insert(list_type.clone(), printer);
 
-        let saved_vars = std::mem::take(&mut self.vars);
-        let saved_fn = self.current_fn;
-        let saved_block = self.builder.get_insert_block();
+        self.in_function::<Result<()>>(printer, |this| {
+            let list = printer
+                .get_nth_param(0)
+                .unwrap_or_ice(loc, "list printer is missing its parameter");
+            let current = this.build_entry_alloca("current", ptr_type.into(), loc);
+            this.builder
+                .build_store(current, list)
+                .unwrap_or_ice(loc, "build_store failed");
 
-        self.current_fn = printer;
-        let entry = self.ctx.append_basic_block(printer, "entry");
-        self.builder.position_at_end(entry);
+            let first = this.build_entry_alloca("first", bool_type.into(), loc);
+            this.builder
+                .build_store(first, bool_type.const_int(1, false))
+                .unwrap_or_ice(loc, "build_store failed");
 
-        let list = printer
-            .get_nth_param(0)
-            .unwrap_or_ice(loc, "list printer is missing its parameter");
-        let current = self.build_entry_alloca("current", ptr_type.into(), loc);
-        self.builder
-            .build_store(current, list)
-            .unwrap_or_ice(loc, "build_store failed");
+            this.print_str_literal("[", loc)?;
 
-        let first = self.build_entry_alloca("first", bool_type.into(), loc);
-        self.builder
-            .build_store(first, bool_type.const_int(1, false))
-            .unwrap_or_ice(loc, "build_store failed");
+            let cond_bb = this.ctx.append_basic_block(printer, "list_cond");
+            let body_bb = this.ctx.append_basic_block(printer, "list_body");
+            let separator_bb = this.ctx.append_basic_block(printer, "list_separator");
+            let element_bb = this.ctx.append_basic_block(printer, "list_element");
+            let done_bb = this.ctx.append_basic_block(printer, "list_done");
 
-        self.print_str_literal("[", loc)?;
+            this.builder
+                .build_unconditional_branch(cond_bb)
+                .unwrap_or_ice(loc, "build_unconditional_branch failed");
 
-        let cond_bb = self.ctx.append_basic_block(printer, "list_cond");
-        let body_bb = self.ctx.append_basic_block(printer, "list_body");
-        let separator_bb = self.ctx.append_basic_block(printer, "list_separator");
-        let element_bb = self.ctx.append_basic_block(printer, "list_element");
-        let done_bb = self.ctx.append_basic_block(printer, "list_done");
+            this.builder.position_at_end(cond_bb);
+            let head = this
+                .builder
+                .build_load(ptr_type, current, "current")
+                .unwrap_or_ice(loc, "build_load failed");
+            let is_empty = this
+                .builder
+                .build_is_null(head.into_pointer_value(), "is_empty")
+                .unwrap_or_ice(loc, "build_is_null failed");
+            this.builder
+                .build_conditional_branch(is_empty, done_bb, body_bb)
+                .unwrap_or_ice(loc, "build_conditional_branch failed");
 
-        self.builder
-            .build_unconditional_branch(cond_bb)
-            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+            this.builder.position_at_end(body_bb);
+            let is_first = this
+                .builder
+                .build_load(bool_type, first, "is_first")
+                .unwrap_or_ice(loc, "build_load failed");
+            this.builder
+                .build_conditional_branch(is_first.into_int_value(), element_bb, separator_bb)
+                .unwrap_or_ice(loc, "build_conditional_branch failed");
 
-        self.builder.position_at_end(cond_bb);
-        let head = self
-            .builder
-            .build_load(ptr_type, current, "current")
-            .unwrap_or_ice(loc, "build_load failed");
-        let is_empty = self
-            .builder
-            .build_is_null(head.into_pointer_value(), "is_empty")
-            .unwrap_or_ice(loc, "build_is_null failed");
-        self.builder
-            .build_conditional_branch(is_empty, done_bb, body_bb)
-            .unwrap_or_ice(loc, "build_conditional_branch failed");
+            this.builder.position_at_end(separator_bb);
+            this.print_str_literal(", ", loc)?;
+            this.builder
+                .build_unconditional_branch(element_bb)
+                .unwrap_or_ice(loc, "build_unconditional_branch failed");
 
-        self.builder.position_at_end(body_bb);
-        let is_first = self
-            .builder
-            .build_load(bool_type, first, "is_first")
-            .unwrap_or_ice(loc, "build_load failed");
-        self.builder
-            .build_conditional_branch(is_first.into_int_value(), element_bb, separator_bb)
-            .unwrap_or_ice(loc, "build_conditional_branch failed");
+            this.builder.position_at_end(element_bb);
+            this.builder
+                .build_store(first, bool_type.const_int(0, false))
+                .unwrap_or_ice(loc, "build_store failed");
 
-        self.builder.position_at_end(separator_bb);
-        self.print_str_literal(", ", loc)?;
-        self.builder
-            .build_unconditional_branch(element_bb)
-            .unwrap_or_ice(loc, "build_unconditional_branch failed");
+            let head = this
+                .builder
+                .build_load(ptr_type, current, "current")
+                .unwrap_or_ice(loc, "build_load failed")
+                .into_pointer_value();
+            let head_field = this
+                .builder
+                .build_struct_gep(this.cons_st.into_struct_type(), head, 0, "head_field")
+                .unwrap_or_ice(loc, "build_struct_gep failed");
+            let head_thunk = this
+                .builder
+                .build_load(ptr_type, head_field, "head_thunk")
+                .unwrap_or_ice(loc, "build_load failed");
+            let value = this.force(head_thunk, element_type, loc);
+            this.print_value(value, element_type, loc)?;
 
-        self.builder.position_at_end(element_bb);
-        self.builder
-            .build_store(first, bool_type.const_int(0, false))
-            .unwrap_or_ice(loc, "build_store failed");
+            let head = this
+                .builder
+                .build_load(ptr_type, current, "current")
+                .unwrap_or_ice(loc, "build_load failed")
+                .into_pointer_value();
+            let tail_field = this
+                .builder
+                .build_struct_gep(this.cons_st.into_struct_type(), head, 1, "tail_field")
+                .unwrap_or_ice(loc, "build_struct_gep failed");
+            let tail_thunk = this
+                .builder
+                .build_load(ptr_type, tail_field, "tail_thunk")
+                .unwrap_or_ice(loc, "build_load failed");
+            let tail = this.force(tail_thunk, list_type, loc);
+            this.builder
+                .build_store(current, tail)
+                .unwrap_or_ice(loc, "build_store failed");
+            this.builder
+                .build_unconditional_branch(cond_bb)
+                .unwrap_or_ice(loc, "build_unconditional_branch failed");
 
-        let head = self
-            .builder
-            .build_load(ptr_type, current, "current")
-            .unwrap_or_ice(loc, "build_load failed")
-            .into_pointer_value();
-        let head_field = self
-            .builder
-            .build_struct_gep(self.cons_st.into_struct_type(), head, 0, "head_field")
-            .unwrap_or_ice(loc, "build_struct_gep failed");
-        let head_thunk = self
-            .builder
-            .build_load(ptr_type, head_field, "head_thunk")
-            .unwrap_or_ice(loc, "build_load failed");
-        let value = self.force(head_thunk, element_type, loc);
-        self.print_value(value, element_type, loc)?;
-
-        let head = self
-            .builder
-            .build_load(ptr_type, current, "current")
-            .unwrap_or_ice(loc, "build_load failed")
-            .into_pointer_value();
-        let tail_field = self
-            .builder
-            .build_struct_gep(self.cons_st.into_struct_type(), head, 1, "tail_field")
-            .unwrap_or_ice(loc, "build_struct_gep failed");
-        let tail_thunk = self
-            .builder
-            .build_load(ptr_type, tail_field, "tail_thunk")
-            .unwrap_or_ice(loc, "build_load failed");
-        let tail = self.force(tail_thunk, list_type, loc);
-        self.builder
-            .build_store(current, tail)
-            .unwrap_or_ice(loc, "build_store failed");
-        self.builder
-            .build_unconditional_branch(cond_bb)
-            .unwrap_or_ice(loc, "build_unconditional_branch failed");
-
-        self.builder.position_at_end(done_bb);
-        self.print_str_literal("]", loc)?;
-        self.builder
-            .build_return(Some(&unit_type.const_zero()))
-            .unwrap_or_ice(loc, "build_return failed");
-
-        self.vars = saved_vars;
-        self.current_fn = saved_fn;
-        if let Some(block) = saved_block {
-            self.builder.position_at_end(block);
-        }
+            this.builder.position_at_end(done_bb);
+            this.print_str_literal("]", loc)?;
+            this.builder
+                .build_return(Some(&unit_type.const_zero()))
+                .unwrap_or_ice(loc, "build_return failed");
+            Ok(())
+        })?;
 
         Ok(printer)
     }
@@ -2171,54 +2089,35 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             &mut HashSet::new(),
         );
 
-        let mut captured = Vec::with_capacity(free.len());
-        for (key, ty) in &free {
-            captured.push(self.load_thunk(*key, ty, loc));
-        }
+        let captured: Vec<_> = free
+            .iter()
+            .map(|(key, ty)| self.load_thunk(*key, ty, loc))
+            .collect();
         let env = self.build_env(&captured, loc);
-        let ptr_type = self.ctx.ptr_type(AddressSpace::default());
-        let captured_types = vec![ptr_type.into(); captured.len()];
 
+        let ptr_type = self.ctx.ptr_type(AddressSpace::default());
         let name = self.unique_name("lambda");
-        let sig: Vec<BasicMetadataTypeEnum<'ctx>> = vec![ptr_type.into(), ptr_type.into()];
+        let sig = vec![ptr_type.into(), ptr_type.into()];
         let lifted = self
             .module
             .add_function(&name, ptr_type.fn_type(&sig, false), None);
 
-        let saved_vars = std::mem::take(&mut self.vars);
-        let saved_fn = self.current_fn;
-        let saved_block = self.builder.get_insert_block();
+        self.in_function::<Result<()>>(lifted, |this| {
+            let env_arg = lifted
+                .get_nth_param(0)
+                .unwrap_or_ice(loc, "lambda has no environment parameter")
+                .into_pointer_value();
+            this.bind_captured(env_arg, free.iter().map(|(key, _)| *key), loc);
 
-        self.current_fn = lifted;
-        self.builder
-            .position_at_end(self.ctx.append_basic_block(lifted, "entry"));
+            let arg = lifted
+                .get_nth_param(1)
+                .unwrap_or_ice(loc, "lambda has no parameter");
+            this.bind_pattern(pattern, arg, loc)?;
 
-        let env_arg = lifted
-            .get_nth_param(0)
-            .unwrap_or_ice(loc, "lambda has no environment parameter")
-            .into_pointer_value();
-        let loaded = self.load_env(env_arg, &captured_types, loc);
-        for ((key, _), value) in free.iter().zip(loaded) {
-            let slot = self.build_entry_alloca("captured", ptr_type.into(), loc);
-            self.builder
-                .build_store(slot, value)
-                .unwrap_or_ice(loc, "build_store failed");
-            self.vars.insert(*key, slot);
-        }
-
-        let arg = lifted
-            .get_nth_param(1)
-            .unwrap_or_ice(loc, "lambda has no parameter");
-        self.bind_pattern(pattern, arg, loc)?;
-
-        let ret_val = self.codegen_lazy_expr(body)?;
-        self.build_return_if_unterminated(Some(&ret_val), loc);
-
-        self.vars = saved_vars;
-        self.current_fn = saved_fn;
-        if let Some(bb) = saved_block {
-            self.builder.position_at_end(bb);
-        }
+            let ret_val = this.codegen_lazy_expr(body)?;
+            this.build_return_if_unterminated(Some(&ret_val), loc);
+            Ok(())
+        })?;
 
         let entry = self.build_lambda_entry(lifted, fn_type, loc);
         Ok(self.build_closure(entry.as_global_value().as_pointer_value(), env, loc))
@@ -2550,23 +2449,18 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             .module
             .add_function(name, ptr_type.fn_type(&types, false), None);
 
-        let saved = self.builder.get_insert_block();
-        self.builder
-            .position_at_end(self.ctx.append_basic_block(entry, "entry"));
-        let env = entry
-            .get_nth_param(0)
-            .unwrap_or_ice(loc, "closure entry has no environment parameter")
-            .into_pointer_value();
-        let args: Vec<BasicValueEnum<'ctx>> = entry.get_param_iter().skip(1).collect();
+        self.in_function(entry, |this| {
+            let env = entry
+                .get_nth_param(0)
+                .unwrap_or_ice(loc, "closure entry has no environment parameter")
+                .into_pointer_value();
+            let args: Vec<BasicValueEnum<'ctx>> = entry.get_param_iter().skip(1).collect();
 
-        let result = emit_body(self, env, &args);
-        self.builder
-            .build_return(Some(&result))
-            .unwrap_or_ice(loc, "build_return failed");
-
-        if let Some(bb) = saved {
-            self.builder.position_at_end(bb);
-        }
+            let result = emit_body(this, env, &args);
+            this.builder
+                .build_return(Some(&result))
+                .unwrap_or_ice(loc, "build_return failed");
+        });
         entry
     }
 
@@ -2904,6 +2798,59 @@ impl<'sym, 'ctx> Codegen<'sym, 'ctx> {
             Loc::zero(),
         );
         self.module
+    }
+
+    fn in_function<T>(
+        &mut self,
+        func: FunctionValue<'ctx>,
+        body: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved_vars = mem::take(&mut self.vars);
+        let saved_fn = mem::replace(&mut self.current_fn, func);
+        let saved_block = self.builder.get_insert_block();
+
+        let entry = self.ctx.append_basic_block(func, "entry");
+        self.builder.position_at_end(entry);
+
+        let result = body(self);
+
+        self.vars = saved_vars;
+        self.current_fn = saved_fn;
+        if let Some(bb) = saved_block {
+            self.builder.position_at_end(bb);
+        }
+
+        result
+    }
+
+    fn bind_captured(
+        &mut self,
+        env: PointerValue<'ctx>,
+        keys: impl ExactSizeIterator<Item = VarKey>,
+        loc: Loc,
+    ) {
+        let ptr_type = self.ctx.ptr_type(AddressSpace::default());
+        let types = vec![ptr_type.into(); keys.len()];
+        let loaded = self.load_env(env, &types, loc);
+        for (key, value) in keys.zip(loaded) {
+            let slot = self.build_entry_alloca("captured", ptr_type.into(), loc);
+            self.builder
+                .build_store(slot, value)
+                .unwrap_or_ice(loc, "build_store failed");
+            self.vars.insert(key, slot);
+        }
+    }
+
+    /// Binds a local function's source params, skipping LLVM param 0 (the env pointer).
+    fn bind_local_params(&mut self, func: FunctionValue<'ctx>, loc: Loc) {
+        let ptr_type = self.ctx.ptr_type(AddressSpace::default());
+        for (i, value) in func.get_param_iter().skip(1).enumerate() {
+            let slot = self.build_entry_alloca("param", ptr_type.into(), loc);
+            self.builder
+                .build_store(slot, value)
+                .unwrap_or_ice(loc, "build_store failed");
+            self.vars.insert(VarKey::Param(i), slot);
+        }
     }
 }
 
