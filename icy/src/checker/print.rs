@@ -1,15 +1,10 @@
 use crate::{
     checker::{TypedExpr, TypedExprKind, TypedFunction, TypedStmt},
-    model::Pat,
-    resolver::{SymbolId, Symbols},
+    resolver::{Symbols, write_pat, write_sym},
 };
 use std::fmt::{self, Display, Formatter};
 
 pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
-
-fn write_sym(f: &mut Formatter<'_>, syms: &Symbols, id: SymbolId) -> fmt::Result {
-    write!(f, "{}#{}", syms[id].node, id.index())
-}
 
 fn write_stmt(
     f: &mut Formatter<'_>,
@@ -40,7 +35,7 @@ fn write_stmt(
                 write_sym(f, syms, *sym)?;
                 for pattern in &clause.patterns {
                     write!(f, " ")?;
-                    write_pat(f, syms, &pattern.node, true)?;
+                    write_pat(f, syms, &pattern.node)?;
                 }
                 write!(f, " = ")?;
                 write_expr(f, syms, &clause.body.node, 0)?;
@@ -125,7 +120,7 @@ fn write_expr(
             write_expr(f, syms, &otherwise.node, 0)?;
         }
         TypedExprKind::Lambda { pattern, body } => {
-            write_pat(f, syms, &pattern.node, true)?;
+            write_pat(f, syms, &pattern.node)?;
             write!(f, " -> ")?;
             write_expr(f, syms, &body.node, 0)?;
         }
@@ -146,48 +141,6 @@ fn write_expr(
         write!(f, ")")?;
     }
     Ok(())
-}
-
-fn write_pat(f: &mut Formatter<'_>, syms: &Symbols, pat: &Pat, atom: bool) -> fmt::Result {
-    match pat {
-        Pat::Any => write!(f, "_"),
-        Pat::EmptyList => write!(f, "[]"),
-        Pat::Lit(lit) => write!(f, "{lit}"),
-        Pat::Param(sym) => write_sym(f, syms, *sym),
-        Pat::Ctor { owner, variant, .. } => {
-            write_sym(f, syms, *owner)?;
-            write!(f, ".")?;
-            write_sym(f, syms, *variant)
-        }
-        Pat::Cons { x, xs } => {
-            if atom {
-                write!(f, "(")?;
-            }
-            write!(f, "cons ")?;
-            write_pat(f, syms, &x.node, true)?;
-            write!(f, " ")?;
-            write_pat(f, syms, &xs.node, true)?;
-            if atom {
-                write!(f, ")")?;
-            }
-            Ok(())
-        }
-        Pat::Group { patterns } => {
-            if atom {
-                write!(f, "(")?;
-            }
-            for (i, pattern) in patterns.iter().enumerate() {
-                if i > 0 {
-                    write!(f, " | ")?;
-                }
-                write_pat(f, syms, &pattern.node, true)?;
-            }
-            if atom {
-                write!(f, ")")?;
-            }
-            Ok(())
-        }
-    }
 }
 
 impl Display for Pretty<'_, TypedStmt> {

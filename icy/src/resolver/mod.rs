@@ -10,7 +10,7 @@ mod symbol;
 
 pub use ids::SymbolId;
 pub use interface::ModuleInterface;
-pub use print::Pretty;
+pub use print::{Pretty, write_pat, write_sym};
 pub use resolved_clause::ResolvedClause;
 pub use resolved_expr::ResolvedExpr;
 pub use resolved_stmt::{ResolvedFunction, ResolvedStmt};

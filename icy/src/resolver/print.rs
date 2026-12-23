@@ -6,7 +6,7 @@ use std::fmt::{self, Display, Formatter};
 
 pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
 
-fn sym(f: &mut Formatter<'_>, s: &Symbols, id: SymbolId) -> fmt::Result {
+pub fn write_sym(f: &mut Formatter<'_>, s: &Symbols, id: SymbolId) -> fmt::Result {
     write!(f, "{}#{}", s[id].node, id.index())
 }
 
@@ -39,17 +39,17 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
         }) => {
             if let Some(d) = declared {
                 write!(f, "{pad}")?;
-                sym(f, s, *id)?;
+                write_sym(f, s, *id)?;
                 write!(f, " : ")?;
                 signature(f, s, &d.node)?;
                 writeln!(f)?;
             }
             for c in clauses {
                 write!(f, "{pad}")?;
-                sym(f, s, *id)?;
+                write_sym(f, s, *id)?;
                 for p in &c.patterns {
                     write!(f, " ")?;
-                    pat(f, s, &p.node, true)?;
+                    write_pat(f, s, &p.node)?;
                 }
                 write!(f, " = ")?;
                 expr(f, s, &c.body.node, 0)?;
@@ -63,14 +63,14 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
             items,
         } => {
             write!(f, "{pad}enum ")?;
-            sym(f, s, *name)?;
+            write_sym(f, s, *name)?;
             for _ in params {
                 write!(f, " 't")?;
             }
             write!(f, " {{")?;
             for (i, item) in items.iter().enumerate() {
                 write!(f, "{}", if i == 0 { " " } else { ", " })?;
-                sym(f, s, *item)?;
+                write_sym(f, s, *item)?;
             }
             writeln!(f, " }}")
         }
@@ -80,14 +80,14 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
             fields,
         } => {
             write!(f, "{pad}struct ")?;
-            sym(f, s, *name)?;
+            write_sym(f, s, *name)?;
             for _ in params {
                 write!(f, " 't")?;
             }
             write!(f, " {{")?;
             for (i, (field, ty)) in fields.iter().enumerate() {
                 write!(f, "{}", if i == 0 { " " } else { ", " })?;
-                sym(f, s, *field)?;
+                write_sym(f, s, *field)?;
                 write!(f, ": {}", ty.node.display(s))?;
             }
             writeln!(f, " }}")
@@ -99,7 +99,7 @@ fn stmt(f: &mut Formatter<'_>, s: &Symbols, st: &ResolvedStmt, depth: usize) -> 
 fn expr(f: &mut Formatter<'_>, s: &Symbols, e: &ResolvedExpr, prec: u8) -> fmt::Result {
     match e {
         ResolvedExpr::Lit(l) => write!(f, "{l}"),
-        ResolvedExpr::Ident(id) => sym(f, s, *id),
+        ResolvedExpr::Ident(id) => write_sym(f, s, *id),
         ResolvedExpr::List { elements } => {
             write!(f, "[")?;
             for (i, x) in elements.iter().enumerate() {
@@ -182,7 +182,7 @@ fn expr(f: &mut Formatter<'_>, s: &Symbols, e: &ResolvedExpr, prec: u8) -> fmt::
             if paren {
                 write!(f, "(")?;
             }
-            pat(f, s, &pattern.node, true)?;
+            write_pat(f, s, &pattern.node)?;
             write!(f, " -> ")?;
             expr(f, s, &body.node, 0)?;
             if paren {
@@ -201,12 +201,12 @@ fn expr(f: &mut Formatter<'_>, s: &Symbols, e: &ResolvedExpr, prec: u8) -> fmt::
             write!(f, "}}")
         }
         ResolvedExpr::Ctor { owner, variant, .. } => {
-            sym(f, s, *owner)?;
+            write_sym(f, s, *owner)?;
             write!(f, ".")?;
-            sym(f, s, *variant)
+            write_sym(f, s, *variant)
         }
         ResolvedExpr::StructLit { owner, fields } => {
-            sym(f, s, *owner)?;
+            write_sym(f, s, *owner)?;
             write!(f, " {{")?;
             for (i, (field, value)) in fields.iter().enumerate() {
                 write!(f, "{}{}: ", if i == 0 { " " } else { ", " }, field.node)?;
@@ -221,44 +221,33 @@ fn expr(f: &mut Formatter<'_>, s: &Symbols, e: &ResolvedExpr, prec: u8) -> fmt::
     }
 }
 
-fn pat(f: &mut Formatter<'_>, s: &Symbols, p: &Pat, atom: bool) -> fmt::Result {
+pub fn write_pat(f: &mut Formatter<'_>, s: &Symbols, p: &Pat) -> fmt::Result {
     match p {
         Pat::Any => write!(f, "_"),
         Pat::EmptyList => write!(f, "[]"),
         Pat::Lit(l) => write!(f, "{l}"),
-        Pat::Param(id) => sym(f, s, *id),
+        Pat::Param(id) => write_sym(f, s, *id),
         Pat::Ctor { owner, variant, .. } => {
-            sym(f, s, *owner)?;
+            write_sym(f, s, *owner)?;
             write!(f, ".")?;
-            sym(f, s, *variant)
+            write_sym(f, s, *variant)
         }
         Pat::Cons { x, xs } => {
-            if atom {
-                write!(f, "(")?;
-            }
-            write!(f, "cons ")?;
-            pat(f, s, &x.node, true)?;
+            write!(f, "(cons ")?;
+            write_pat(f, s, &x.node)?;
             write!(f, " ")?;
-            pat(f, s, &xs.node, true)?;
-            if atom {
-                write!(f, ")")?;
-            }
-            Ok(())
+            write_pat(f, s, &xs.node)?;
+            write!(f, ")")
         }
         Pat::Group { patterns } => {
-            if atom {
-                write!(f, "(")?;
-            }
+            write!(f, "(")?;
             for (i, q) in patterns.iter().enumerate() {
                 if i > 0 {
                     write!(f, " | ")?;
                 }
-                pat(f, s, &q.node, true)?;
+                write_pat(f, s, &q.node)?;
             }
-            if atom {
-                write!(f, ")")?;
-            }
-            Ok(())
+            write!(f, ")")
         }
     }
 }

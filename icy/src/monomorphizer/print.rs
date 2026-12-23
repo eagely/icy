@@ -1,14 +1,10 @@
 use crate::{
     monomorphizer::{LocalKey, MonoExpr, MonoExprKind, MonoFunction, MonoLocalFunction, MonoStmt},
-    resolver::{SymbolId, Symbols},
+    resolver::{Symbols, write_sym},
 };
 use std::fmt::{self, Display, Formatter};
 
 pub struct Pretty<'a, T>(pub &'a T, pub &'a Symbols);
-
-fn write_sym(f: &mut Formatter<'_>, syms: &Symbols, id: SymbolId) -> fmt::Result {
-    write!(f, "{}#{}", syms[id].node, id.index())
-}
 
 fn write_stmt(f: &mut Formatter<'_>, syms: &Symbols, stmt: &MonoStmt, depth: usize) -> fmt::Result {
     let pad = "  ".repeat(depth);
