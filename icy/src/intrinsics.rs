@@ -200,7 +200,7 @@ impl Intrinsic {
 
     /// CIR definition of the intrinsic
     pub fn definition(self, loc: Loc) -> IntrinsicDefinition {
-        let signature = self.signature();
+        let signature = self.signature_without_actions();
         let body = match self {
             Self::Cons => {
                 let head = CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
@@ -314,76 +314,14 @@ impl Intrinsic {
         IntrinsicDefinition { signature, body }
     }
 
-    /// Plain signature without `Action`.
-    fn signature(self) -> GenericSignature {
-        match self {
-            Self::Cons => {
-                let element = TypeVar::fresh();
-                let element_type = Type::Var(element);
-                let list = Type::List {
-                    elements: Box::new(element_type.clone()),
-                };
-                GenericSignature {
-                    params: vec![element_type, list.clone()],
-                    ret: list,
-                }
-            }
-            Self::Print | Self::Println => {
-                let value = TypeVar::fresh();
-                GenericSignature {
-                    params: vec![Type::Var(value)],
-                    ret: Type::Unit,
-                }
-            }
-            Self::Readln => GenericSignature {
-                params: vec![],
-                ret: Type::Str,
-            },
-            Self::Readfile => GenericSignature {
-                params: vec![Type::Str],
-                ret: Type::Str,
-            },
-            Self::Sleep => GenericSignature {
-                params: vec![Type::Int],
-                ret: Type::Unit,
-            },
-            Self::Exit => GenericSignature {
-                params: vec![Type::Int],
-                ret: Type::Unit,
-            },
-            Self::Len => {
-                let element = TypeVar::fresh();
-                GenericSignature {
-                    params: vec![Type::Var(element)],
-                    ret: Type::Int,
-                }
-            }
-            Self::Slice => {
-                let element = TypeVar::fresh();
-                GenericSignature {
-                    params: vec![Type::Var(element.clone()), Type::Int, Type::Int],
-                    ret: Type::Var(element),
-                }
-            }
-            Self::Split => GenericSignature {
-                params: vec![Type::Str, Type::Str],
-                ret: Type::List {
-                    elements: Box::new(Type::Str),
-                },
-            },
-            Self::StrToInt => GenericSignature {
-                params: vec![Type::Str],
-                ret: Type::Int,
-            },
-            Self::IntToStr => GenericSignature {
-                params: vec![Type::Int],
-                ret: Type::Str,
-            },
-            Self::Assert => GenericSignature {
-                params: vec![Type::Bool],
-                ret: Type::Unit,
-            },
+    fn signature_without_actions(self) -> GenericSignature {
+        let mut params = Vec::new();
+        let mut ret = self.scheme().ty.erase_actions();
+        while let Type::Arrow { param, ret: next } = ret {
+            params.push(*param);
+            ret = *next;
         }
+        GenericSignature { params, ret }
     }
 }
 
