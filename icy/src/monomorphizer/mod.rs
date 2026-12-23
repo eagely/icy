@@ -482,195 +482,6 @@ impl<'a> Monomorphizer<'a> {
     }
 }
 
-struct TemplateSplitter {
-    templates: HashMap<SymbolId, Located<Template>>,
-    concrete: HashMap<SymbolId, ConcreteSignature>,
-    functions: Vec<Located<CirStmt>>,
-}
-
-impl TemplateSplitter {
-    fn new() -> Self {
-        Self {
-            templates: HashMap::new(),
-            concrete: HashMap::new(),
-            functions: Vec::new(),
-        }
-    }
-
-    fn run(
-        mut self,
-        stmts: Vec<Located<CirStmt>>,
-    ) -> (
-        HashMap<SymbolId, Located<Template>>,
-        HashMap<SymbolId, ConcreteSignature>,
-        Vec<Located<CirStmt>>,
-    ) {
-        let stmts = self.stmts(stmts, true);
-        let mut out = mem::take(&mut self.functions);
-        out.extend(stmts);
-        (self.templates, self.concrete, out)
-    }
-
-    fn stmts(&mut self, stmts: Vec<Located<CirStmt>>, at_module: bool) -> Vec<Located<CirStmt>> {
-        stmts
-            .into_iter()
-            .filter_map(|stmt| {
-                let loc = stmt.loc;
-                match stmt.node {
-                    CirStmt::Function(CirFunction { sym, sig, body }) => {
-                        let function = CirFunction {
-                            sym,
-                            body: self.expr(body),
-                            sig,
-                        };
-
-                        if !at_module {
-                            return Some(CirStmt::Function(function).at(loc));
-                        }
-
-                        if function.sig.params.iter().any(contains_var)
-                            || contains_var(&function.sig.ret)
-                        {
-                            self.templates.insert(
-                                sym,
-                                Template {
-                                    sig: function.sig,
-                                    body: function.body,
-                                }
-                                .at(loc),
-                            );
-                        } else {
-                            self.concrete.insert(
-                                sym,
-                                ConcreteSignature {
-                                    params: function
-                                        .sig
-                                        .params
-                                        .iter()
-                                        .map(|t| to_mono_type(t, &HashMap::new()))
-                                        .collect(),
-                                    ret: to_mono_type(&function.sig.ret, &HashMap::new()),
-                                },
-                            );
-                            self.functions.push(CirStmt::Function(function).at(loc));
-                        }
-                        None
-                    }
-                    CirStmt::Block(inner) => Some(CirStmt::Block(self.stmts(inner, false)).at(loc)),
-                    CirStmt::Expr(expr) => {
-                        Some(CirStmt::Expr(self.expr(expr.at(loc)).node).at(loc))
-                    }
-                }
-            })
-            .collect()
-    }
-
-    fn expr(&mut self, expr: Located<CirExpr>) -> Located<CirExpr> {
-        let Located {
-            node: CirExpr { kind, ty },
-            loc,
-        } = expr;
-
-        let kind = match kind {
-            CirExprKind::Block { stmts, result } => CirExprKind::Block {
-                stmts: self.stmts(stmts, false),
-                result: Box::new(self.expr(*result)),
-            },
-            CirExprKind::Unary { op, expr } => CirExprKind::Unary {
-                op,
-                expr: Box::new(self.expr(*expr)),
-            },
-            CirExprKind::Binary { left, op, right } => CirExprKind::Binary {
-                left: Box::new(self.expr(*left)),
-                op,
-                right: Box::new(self.expr(*right)),
-            },
-            CirExprKind::Call { function, args } => CirExprKind::Call {
-                function: Box::new(self.expr(*function)),
-                args: args.into_iter().map(|a| self.expr(a)).collect(),
-            },
-            CirExprKind::If {
-                branches,
-                otherwise,
-            } => CirExprKind::If {
-                branches: branches
-                    .into_iter()
-                    .map(|(c, b)| (self.expr(c), self.expr(b)))
-                    .collect(),
-                otherwise: Box::new(self.expr(*otherwise)),
-            },
-            CirExprKind::ExhaustiveMatch { branches } => CirExprKind::ExhaustiveMatch {
-                branches: branches
-                    .into_iter()
-                    .map(|(c, b)| (self.expr(c), self.expr(b)))
-                    .collect(),
-            },
-            CirExprKind::Lambda { pattern, body } => CirExprKind::Lambda {
-                pattern,
-                body: Box::new(self.expr(*body)),
-            },
-            CirExprKind::List { elements } => CirExprKind::List {
-                elements: elements.into_iter().map(|e| self.expr(e)).collect(),
-            },
-            CirExprKind::StructLit { fields } => CirExprKind::StructLit {
-                fields: fields.into_iter().map(|f| self.expr(f)).collect(),
-            },
-            CirExprKind::Field { object, index } => CirExprKind::Field {
-                object: Box::new(self.expr(*object)),
-                index,
-            },
-            CirExprKind::LetIn {
-                let_sym,
-                let_value,
-                in_body,
-            } => CirExprKind::LetIn {
-                let_sym,
-                let_value: Box::new(self.expr(*let_value)),
-                in_body: Box::new(self.expr(*in_body)),
-            },
-            CirExprKind::IsNil(expr) => CirExprKind::IsNil(Box::new(self.expr(*expr))),
-            CirExprKind::Head(expr) => CirExprKind::Head(Box::new(self.expr(*expr))),
-            CirExprKind::Tail(expr) => CirExprKind::Tail(Box::new(self.expr(*expr))),
-            CirExprKind::IsTag { expr, tag } => CirExprKind::IsTag {
-                expr: Box::new(self.expr(*expr)),
-                tag,
-            },
-            CirExprKind::Cons { head, tail } => CirExprKind::Cons {
-                head: Box::new(self.expr(*head)),
-                tail: Box::new(self.expr(*tail)),
-            },
-            CirExprKind::Print { value, newline } => CirExprKind::Print {
-                value: Box::new(self.expr(*value)),
-                newline,
-            },
-            CirExprKind::Sleep { seconds } => CirExprKind::Sleep {
-                seconds: Box::new(self.expr(*seconds)),
-            },
-            CirExprKind::Exit(code) => CirExprKind::Exit(Box::new(self.expr(*code))),
-            CirExprKind::Len(value) => CirExprKind::Len(Box::new(self.expr(*value))),
-            CirExprKind::Slice { value, start, end } => CirExprKind::Slice {
-                value: Box::new(self.expr(*value)),
-                start: Box::new(self.expr(*start)),
-                end: Box::new(self.expr(*end)),
-            },
-            CirExprKind::Readfile(path) => CirExprKind::Readfile(Box::new(self.expr(*path))),
-            CirExprKind::Split { value, delim } => CirExprKind::Split {
-                value: Box::new(self.expr(*value)),
-                delim: Box::new(self.expr(*delim)),
-            },
-            CirExprKind::StrToInt(value) => CirExprKind::StrToInt(Box::new(self.expr(*value))),
-            CirExprKind::IntToStr(value) => CirExprKind::IntToStr(Box::new(self.expr(*value))),
-            kind @ (CirExprKind::Lit(_)
-            | CirExprKind::Ident(_)
-            | CirExprKind::Param(_)
-            | CirExprKind::Ctor { .. }
-            | CirExprKind::Readln) => kind,
-        };
-
-        CirExpr { kind, ty }.at(loc)
-    }
-}
-
 fn split_templates(
     stmts: Vec<Located<CirStmt>>,
 ) -> (
@@ -678,7 +489,36 @@ fn split_templates(
     HashMap<SymbolId, ConcreteSignature>,
     Vec<Located<CirStmt>>,
 ) {
-    TemplateSplitter::new().run(stmts)
+    let mut templates = HashMap::new();
+    let mut concrete = HashMap::new();
+    let mut functions = Vec::new();
+    let mut rest = Vec::new();
+
+    for Located { node, loc } in stmts {
+        match node {
+            CirStmt::Function(CirFunction { sym, sig, body })
+                if sig.params.iter().any(contains_var) || contains_var(&sig.ret) =>
+            {
+                templates.insert(sym, Template { sig, body }.at(loc));
+            }
+            CirStmt::Function(function) => {
+                let no_vars = HashMap::new();
+                let params = &function.sig.params;
+                concrete.insert(
+                    function.sym,
+                    ConcreteSignature {
+                        params: params.iter().map(|t| to_mono_type(t, &no_vars)).collect(),
+                        ret: to_mono_type(&function.sig.ret, &no_vars),
+                    },
+                );
+                functions.push(CirStmt::Function(function).at(loc));
+            }
+            stmt => rest.push(stmt.at(loc)),
+        }
+    }
+
+    functions.extend(rest);
+    (templates, concrete, functions)
 }
 
 fn to_mono_type(ty: &Type, subst: &HashMap<TypeVar, MonoType>) -> MonoType {
