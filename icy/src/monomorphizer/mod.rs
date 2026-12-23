@@ -223,30 +223,17 @@ impl<'a> Monomorphizer<'a> {
             )
         };
 
-        let params_type = def_sig.params.clone();
-        let ret_type = def_sig.ret;
-        let arity = params_type.len();
-
+        let full = Type::curried(def_sig.params.iter().cloned(), def_sig.ret.clone());
         let mut subst = ctx_subst;
-        if arity == 0 {
-            unify_one(&ret_type, use_type, &mut subst);
-        } else {
-            let full = params_type
-                .iter()
-                .rev()
-                .fold(ret_type.clone(), |acc, param| Type::Arrow {
-                    param: Box::new(param.clone()),
-                    ret: Box::new(acc),
-                });
-            unify_one(&full, use_type, &mut subst);
-        }
+        unify_one(&full, use_type, &mut subst);
 
         let sig = ConcreteSignature {
-            params: params_type
+            params: def_sig
+                .params
                 .iter()
                 .map(|ty| to_mono_type(ty, &subst))
                 .collect(),
-            ret: to_mono_type(&ret_type, &subst),
+            ret: to_mono_type(&def_sig.ret, &subst),
         };
 
         let existing = self.block_stack[ctx_index].defs[def_index]
@@ -447,14 +434,7 @@ impl<'a> Monomorphizer<'a> {
         use_type: &MonoType,
     ) -> Instance {
         let sig = &template.node.sig;
-        let full = sig
-            .params
-            .iter()
-            .rev()
-            .fold(sig.ret.clone(), |acc, p| Type::Arrow {
-                param: Box::new(p.clone()),
-                ret: Box::new(acc),
-            });
+        let full = Type::curried(sig.params.iter().cloned(), sig.ret.clone());
         let mut subst = HashMap::new();
         unify_one(&full, use_type, &mut subst);
 

@@ -116,18 +116,7 @@ impl<'a> Checker<'a> {
                 }) => {
                     let arity = clauses.first().map_or(0, |c| c.patterns.len());
                     let self_type = declared.as_ref().map_or_else(
-                        || {
-                            let param_types: Vec<Type> =
-                                (0..arity).map(|_| Type::fresh()).collect();
-                            let ret_type = Type::fresh();
-                            param_types
-                                .iter()
-                                .rev()
-                                .fold(ret_type, |acc, p| Type::Arrow {
-                                    param: Box::new(p.clone()),
-                                    ret: Box::new(acc),
-                                })
-                        },
+                        || Type::curried((0..arity).map(|_| Type::fresh()), Type::fresh()),
                         |sig| self.instantiate(&Self::scheme_from_declaration(sig)),
                     );
 
@@ -176,15 +165,10 @@ impl<'a> Checker<'a> {
     }
 
     fn scheme_from_declaration(sig: &Located<Signature>) -> Scheme {
-        let raw_type =
-            sig.node
-                .params
-                .iter()
-                .rev()
-                .fold(sig.node.ret.node.clone(), |acc, param| Type::Arrow {
-                    param: Box::new(param.node.clone()),
-                    ret: Box::new(acc),
-                });
+        let raw_type = Type::curried(
+            sig.node.params.iter().map(|param| param.node.clone()),
+            sig.node.ret.node.clone(),
+        );
 
         let mut vars = HashSet::new();
         raw_type.free_vars(&mut vars);

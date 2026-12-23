@@ -72,10 +72,19 @@ pub enum Type {
     Named(SymbolId, Vec<Self>),
     Var(TypeVar),
 }
+
 impl Type {
     pub fn fresh() -> Self {
         Self::Var(TypeVar::fresh())
     }
+
+    pub fn curried(params: impl DoubleEndedIterator<Item = Self>, ret: Self) -> Self {
+        params.rev().fold(ret, |ret, param| Self::Arrow {
+            param: Box::new(param),
+            ret: Box::new(ret),
+        })
+    }
+
     pub fn chase(&self) -> Self {
         match self {
             Self::Var(v) => v.resolved().map_or_else(
