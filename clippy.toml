@@ -1,0 +1,2 @@
+# TypeVar uses pointer equality, so changing the data it points to does not affect its hash.
+ignore-interior-mutability = ["icy::model::ty::TypeVar"]
