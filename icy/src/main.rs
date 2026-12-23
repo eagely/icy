@@ -48,7 +48,6 @@ struct Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    let dump = args.dump.iter().fold(0u8, |mask, s| mask | u8::from(*s));
     let dumping = !args.dump.is_empty();
     let mut failed = false;
 
@@ -57,7 +56,7 @@ fn main() -> ExitCode {
             eprintln!();
         }
 
-        let out = match compile_file(&input, dump, args.quiet) {
+        let out = match compile_file(&input, args.dump.clone(), args.quiet) {
             Ok(out) => out,
             Err(e) => {
                 eprintln!("{e}");
@@ -114,6 +113,6 @@ fn run(file: &Path, quiet: bool) -> ExitCode {
     }
 }
 
-fn compile_file(path: &Path, dump: u8, quiet: bool) -> Result<PathBuf> {
+fn compile_file(path: &Path, dump: Vec<Stage>, quiet: bool) -> Result<PathBuf> {
     Modules::new(dump, quiet).compile(path, Path::new("target/icy-out"))
 }

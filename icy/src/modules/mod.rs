@@ -12,8 +12,9 @@ use crate::{
 use inkwell::context::Context;
 use std::{
     collections::{HashMap, HashSet},
-    fmt::Write as _,
+    fmt::{Display, Write as _},
     fs::{canonicalize, read_to_string},
+    mem::take,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -26,12 +27,12 @@ pub struct Modules {
     type_defs: TypeDefs,
     cir: Vec<Located<CirStmt>>,
     cwd: PathBuf,
-    dump_mask: u8,
+    dumped: Vec<Stage>,
     quiet: bool,
 }
 
 impl Modules {
-    pub fn new(dump_mask: u8, quiet: bool) -> Self {
+    pub fn new(dumped: Vec<Stage>, quiet: bool) -> Self {
         Self {
             interfaces: HashMap::new(),
             in_progress: HashSet::new(),
@@ -42,7 +43,7 @@ impl Modules {
             cwd: std::env::current_dir()
                 .and_then(canonicalize)
                 .unwrap_or_default(),
-            dump_mask,
+            dumped,
             quiet,
         }
     }
@@ -50,31 +51,20 @@ impl Modules {
     pub fn compile(mut self, entry: &Path, out_dir: &Path) -> Result<PathBuf> {
         self.load(entry, Loc::zero())?;
 
-        let display = self.display_path(entry).to_path_buf();
-        let dump_mono = self.dumping(Stage::Mono);
-        let Self {
-            table,
-            type_defs,
-            cir,
-            ..
-        } = self;
-
-        let mono_stmts = monomorphizer::monomorphize(cir, &table.intrinsics);
-        if dump_mono {
-            let mut out = String::new();
-            Stage::Mono.section(&mut out, &display);
-            for s in &mono_stmts {
-                write!(out, "{}", monomorphizer::Pretty(&s.node, &table.names)).unwrap();
-            }
-            eprint!("{out}");
-        }
+        let mono_stmts = monomorphizer::monomorphize(take(&mut self.cir), &self.table.intrinsics);
+        let mut out = String::new();
+        let pretty = mono_stmts
+            .iter()
+            .map(|s| monomorphizer::Pretty(&s.node, &self.table.names));
+        self.dump(Stage::Mono, entry, pretty, &mut out);
+        eprint!("{out}");
 
         let llvm_ctx = Context::create();
         let module = codegen::codegen(
             &llvm_ctx,
             "icy_module",
-            &table.names,
-            &type_defs,
+            &self.table.names,
+            &self.type_defs,
             mono_stmts,
         )?;
 
@@ -158,12 +148,8 @@ impl Modules {
         let tokens = lexer::lex(&source)?;
         let mut ast = parser::parse(tokens)?;
 
-        if self.dumping(Stage::Parser) {
-            Stage::Parser.section(out, self.display_path(path));
-            for s in &ast {
-                write!(out, "{}", parser::Pretty(&s.node)).unwrap();
-            }
-        }
+        let pretty = ast.iter().map(|s| parser::Pretty(&s.node));
+        self.dump(Stage::Parser, path, pretty, out);
 
         let mut imports = HashMap::new();
         for stmt in &mut ast {
@@ -179,12 +165,11 @@ impl Modules {
         }
 
         let resolved = resolver::resolve(ast, &mut self.table, &imports)?;
-        if self.dumping(Stage::Resolver) {
-            Stage::Resolver.section(out, self.display_path(path));
-            for s in &resolved.ast {
-                write!(out, "{}", resolver::Pretty(&s.node, &self.table.names)).unwrap();
-            }
-        }
+        let pretty = resolved
+            .ast
+            .iter()
+            .map(|s| resolver::Pretty(&s.node, &self.table.names));
+        self.dump(Stage::Resolver, path, pretty, out);
 
         let interface = Rc::new(resolved.interface);
         let check_result = checker::check(
@@ -202,20 +187,16 @@ impl Modules {
         }
         let typed_ast = check_result.stmts?;
         self.schemes.extend(check_result.schemes);
-        if self.dumping(Stage::Checker) {
-            Stage::Checker.section(out, self.display_path(path));
-            for s in &typed_ast {
-                write!(out, "{}", checker::Pretty(&s.node, &self.table.names)).unwrap();
-            }
-        }
+        let pretty = typed_ast
+            .iter()
+            .map(|s| checker::Pretty(&s.node, &self.table.names));
+        self.dump(Stage::Checker, path, pretty, out);
 
         let cir_stmts = cir::lower(typed_ast, &self.table.names);
-        if self.dumping(Stage::Core) {
-            Stage::Core.section(out, self.display_path(path));
-            for s in &cir_stmts {
-                write!(out, "{}", cir::Pretty(&s.node, &self.table.names)).unwrap();
-            }
-        }
+        let pretty = cir_stmts
+            .iter()
+            .map(|s| cir::Pretty(&s.node, &self.table.names));
+        self.dump(Stage::Core, path, pretty, out);
 
         self.cir.extend(cir_stmts);
         self.interfaces
@@ -223,8 +204,19 @@ impl Modules {
         Ok(interface)
     }
 
-    fn dumping(&self, stage: Stage) -> bool {
-        self.dump_mask & u8::from(stage) != 0
+    fn dump(
+        &self,
+        stage: Stage,
+        path: &Path,
+        stmts: impl Iterator<Item = impl Display>,
+        out: &mut String,
+    ) {
+        if self.dumped.contains(&stage) || self.dumped.contains(&Stage::All) {
+            stage.section(out, self.display_path(path));
+            for stmt in stmts {
+                write!(out, "{stmt}").unwrap();
+            }
+        }
     }
 
     fn display_path<'a>(&self, path: &'a Path) -> &'a Path {

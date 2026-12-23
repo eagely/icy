@@ -1,7 +1,7 @@
 use clap::ValueEnum;
 use std::{io::IsTerminal as _, path::Path};
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Stage {
     All,
     Parser,
@@ -49,17 +49,5 @@ impl Stage {
         }
         out.push_str(&self.header(path));
         out.push('\n');
-    }
-}
-impl From<Stage> for u8 {
-    fn from(value: Stage) -> Self {
-        match value {
-            Stage::All => 31,
-            Stage::Parser => 1,
-            Stage::Resolver => 2,
-            Stage::Checker => 4,
-            Stage::Core => 8,
-            Stage::Mono => 16,
-        }
     }
 }
