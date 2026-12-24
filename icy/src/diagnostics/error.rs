@@ -9,14 +9,14 @@ macro_rules! error {
     ($kind:expr, $loc:expr $(,)?) => {
         $crate::diagnostics::Error {
             kind: $kind,
-            loc: Some($loc),
+            loc: Option::<$crate::model::Loc>::from($loc),
             help: None,
         }
     };
     ($kind:expr, $loc:expr, $help:expr $(,)?) => {
         $crate::diagnostics::Error {
             kind: $kind,
-            loc: Some($loc),
+            loc: Option::<$crate::model::Loc>::from($loc),
             help: Some(::core::convert::Into::into($help)),
         }
     };
@@ -127,25 +127,13 @@ impl Display for ErrorKind {
 
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let loc_str = &self.loc.as_ref().map_or_else(
-            || "at unknown loc (probably end of file)".to_string(),
-            |loc| format!("at {loc}"),
-        );
-
+        write!(f, "{}", self.kind)?;
+        if let Some(loc) = self.loc {
+            write!(f, " at {loc}")?;
+        }
         if let Some(help) = &self.help {
-            write!(f, "{} {}\nHelp: {}", self.kind, loc_str, help)
-        } else {
-            write!(f, "{} {}", self.kind, loc_str)
+            write!(f, "\nHelp: {help}")?;
         }
-    }
-}
-
-impl From<ErrorKind> for Error {
-    fn from(kind: ErrorKind) -> Self {
-        Self {
-            kind,
-            loc: None,
-            help: None,
-        }
+        Ok(())
     }
 }

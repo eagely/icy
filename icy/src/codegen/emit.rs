@@ -18,7 +18,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
     Target::initialize_native(&InitializationConfig::default()).map_err(|e| {
         error!(
             ErrorKind::ToolchainError,
-            Loc::zero(),
+            None,
             format!("failed to initialize native target: {e}")
         )
     })?;
@@ -28,7 +28,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
     let target = Target::from_triple(&triple).map_err(|e| {
         error!(
             ErrorKind::ToolchainError,
-            Loc::zero(),
+            None,
             format!("unsupported target triple `{triple}`: {e}")
         )
     })?;
@@ -55,7 +55,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
         .ok_or_else(|| {
             error!(
                 ErrorKind::ToolchainError,
-                Loc::zero(),
+                None,
                 format!("failed to create a target machine for `{triple}`")
             )
         })?;
@@ -74,7 +74,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
         .map_err(|e| {
             error!(
                 ErrorKind::ToolchainError,
-                Loc::zero(),
+                None,
                 format!("optimization passes failed: {}", e.to_string())
             )
         })?;
@@ -87,7 +87,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
         .map_err(|e| {
             error!(
                 ErrorKind::IoError,
-                Loc::zero(),
+                None,
                 format!("failed to write object file `{}`: {e}", obj_path.display())
             )
         })?;
@@ -95,7 +95,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
     let exe = std::env::current_exe().map_err(|e| {
         error!(
             ErrorKind::IoError,
-            Loc::zero(),
+            None,
             format!("failed to locate the compiler executable: {e}")
         )
     })?;
@@ -125,7 +125,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
     let status = status.map_err(|e| {
         error!(
             ErrorKind::IoError,
-            Loc::zero(),
+            None,
             format!("failed to invoke `{cc}`: {e}")
         )
     })?;
@@ -133,7 +133,7 @@ pub fn compile_to_executable(module: &inkwell::module::Module, out_path: &Path) 
     if !status.success() {
         return Err(error!(
             ErrorKind::LinkError,
-            Loc::zero(),
+            None,
             format!("linking failed with status {status}")
         ));
     }

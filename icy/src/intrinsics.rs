@@ -187,7 +187,7 @@ impl Intrinsic {
         };
 
         let constraints = match self {
-            Self::Len | Self::Slice => vec![Constraint::Sized(vars[0].clone()).at(Loc::zero())],
+            Self::Len | Self::Slice => vec![Constraint::Sized(vars[0].clone())],
             _ => Vec::new(),
         };
 

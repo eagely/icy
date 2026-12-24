@@ -117,7 +117,7 @@ impl<'a> Checker<'a> {
                     let arity = clauses.first().map_or(0, |c| c.patterns.len());
                     let self_type = declared.as_ref().map_or_else(
                         || Type::curried((0..arity).map(|_| Type::fresh()), Type::fresh()),
-                        |sig| self.instantiate(&Self::scheme_from_declaration(sig)),
+                        |sig| self.instantiate(&Self::scheme_from_declaration(sig), sig.loc),
                     );
 
                     self.env.borrow_mut().set_mono(*sym, self_type);
@@ -206,7 +206,7 @@ impl<'a> Checker<'a> {
         let env_vars = Self::env_free_vars(&self.env, skip);
         let vars: Vec<TypeVar> = type_vars.difference(&env_vars).cloned().collect();
 
-        let (mine, rest) = take(&mut self.ctx.constraints).into_iter().partition(|c| {
+        let (mine, rest): (Vec<_>, _) = take(&mut self.ctx.constraints).into_iter().partition(|c| {
             let v = match &c.node {
                 Constraint::Addable(v) | Constraint::Numeric(v) | Constraint::Sized(v) => v,
             };
@@ -215,12 +215,12 @@ impl<'a> Checker<'a> {
         self.ctx.constraints = rest;
         Scheme {
             vars,
-            constraints: mine,
+            constraints: mine.into_iter().map(|c| c.node).collect(),
             ty: ty.zonk(),
         }
     }
 
-    fn instantiate(&mut self, scheme: &Scheme) -> Type {
+    fn instantiate(&mut self, scheme: &Scheme, loc: Loc) -> Type {
         let mapping: HashMap<TypeVar, Type> = scheme
             .vars
             .iter()
@@ -228,7 +228,7 @@ impl<'a> Checker<'a> {
             .map(|v| (v, Type::fresh()))
             .collect();
         for c in &scheme.constraints {
-            let fresh = match &c.node {
+            let fresh = match c {
                 Constraint::Addable(v) | Constraint::Numeric(v) | Constraint::Sized(v) => {
                     match mapping.get(v) {
                         Some(Type::Var(fresh)) => fresh.clone(),
@@ -236,12 +236,12 @@ impl<'a> Checker<'a> {
                     }
                 }
             };
-            let new_c = match &c.node {
+            let new_c = match c {
                 Constraint::Addable(_) => Constraint::Addable(fresh),
                 Constraint::Numeric(_) => Constraint::Numeric(fresh),
                 Constraint::Sized(_) => Constraint::Sized(fresh),
             };
-            self.ctx.constraints.push(new_c.at(c.loc));
+            self.ctx.constraints.push(new_c.at(loc));
         }
         scheme.ty.zonk().substitute(&mapping)
     }
@@ -292,14 +292,14 @@ impl<'a> Checker<'a> {
                     Type::Var(_) => self.warnings.push(Warning::with_help(
                         WarningKind::UnusedGeneric,
                         c.loc,
-                        "Ambiguous type for `len`/`slice`, expected Str or List, found an unresolved generic type",
+                        "Ambiguous type, expected Str or List, found an unresolved generic type",
                     )),
                     other => {
                         return err!(
                             ErrorKind::TypeMismatch,
                             c.loc,
                             format!(
-                                "Incorrect type for `len`/`slice`, expected Str or List, found {}",
+                                "Incorrect type, expected Str or List, found {}",
                                 other.display(self.symbols)
                             )
                         );
@@ -380,7 +380,7 @@ impl<'a> Checker<'a> {
                     .borrow()
                     .get(sym)
                     .unwrap_or_ice_with(expr.loc, || format!("{sym:?} was never bound"));
-                let bound = self.instantiate(scheme);
+                let bound = self.instantiate(scheme, expr.loc);
                 let ty = self.verify_purity(bound, &self.symbols[sym].node, expr.loc)?;
                 (TypedExprKind::Ident(sym), ty)
             }
@@ -749,7 +749,7 @@ impl<'a> Checker<'a> {
                     .borrow()
                     .get(sym)
                     .unwrap_or_ice_with(loc, || format!("`{sym:?}` was not hoisted"));
-                let self_type = self.instantiate(&hoisted);
+                let self_type = self.instantiate(&hoisted, loc);
 
                 let mut ret_type = self_type.clone();
                 let mut param_types = Vec::with_capacity(arity);

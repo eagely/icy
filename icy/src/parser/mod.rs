@@ -18,7 +18,7 @@ pub use source_type::SourceType;
 
 use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _},
-    err,
+    err, error,
     lexer::{Token, TokenKind},
     model::{BinOp, Lit, Loc, Located, LocatedExt as _, UnaryOp},
 };
@@ -101,7 +101,10 @@ impl Parser {
     }
 
     fn current_or_eof(&self) -> Result<Located<Token>> {
-        Ok(self.current().ok_or(ErrorKind::UnexpectedEndOfFile)?)
+        self.current().ok_or_else(|| {
+            let last = &self.tokens[self.tokens.len() - 1];
+            error!(ErrorKind::UnexpectedEndOfFile, last.loc)
+        })
     }
 
     fn consume(&mut self, kind: TokenKind) -> Result<()> {

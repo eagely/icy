@@ -8,22 +8,24 @@ use crate::{
     model::{Lit, Loc, Located, LocatedExt as _},
 };
 
-pub fn lex(source: &str) -> Result<Vec<Located<Token>>> {
-    let mut lexer = Lexer::new(source);
+pub fn lex(source: &str, file: &'static str) -> Result<Vec<Located<Token>>> {
+    let mut lexer = Lexer::new(source, file);
     lexer.lex()
 }
 
 struct Lexer {
     source: Vec<char>,
+    file: &'static str,
     index: u32,
     row: u32,
     bol: u32,
 }
 
 impl Lexer {
-    fn new(source: &str) -> Self {
+    fn new(source: &str, file: &'static str) -> Self {
         Self {
             source: source.chars().collect(),
+            file,
             index: 0,
             row: 0,
             bol: 0,
@@ -54,7 +56,7 @@ impl Lexer {
             let (start_row, start_col) = self.pos();
             let token = self.get_token(c)?;
             let (end_row, end_col) = self.pos();
-            tokens.push(token.at(Loc::new(start_row, start_col, end_row, end_col)));
+            tokens.push(token.at(Loc::new(self.file, start_row, start_col, end_row, end_col)));
             self.advance();
         }
         Ok(tokens)
@@ -91,7 +93,7 @@ impl Lexer {
 
     const fn loc_point(&self) -> Loc {
         let (row, col) = self.pos();
-        Loc::new(row, col, row, col)
+        Loc::new(self.file, row, col, row, col)
     }
 
     fn get_token(&mut self, c: char) -> Result<Token> {
@@ -222,7 +224,7 @@ impl Lexer {
                     let (end_row, end_col) = self.pos();
                     return err!(
                         ErrorKind::InvalidIdentifier,
-                        Loc::new(start_row, start_col, end_row, end_col)
+                        Loc::new(self.file, start_row, start_col, end_row, end_col)
                     );
                 }
             },
@@ -256,7 +258,7 @@ impl Lexer {
             return Ok(Token::Lit(Lit::Float(number.parse().map_err(|_| {
                 error!(
                     ErrorKind::NotANumber,
-                    Loc::new(start_row, start_col, end_row, end_col)
+                    Loc::new(self.file, start_row, start_col, end_row, end_col)
                 )
             })?)));
         }
@@ -267,7 +269,7 @@ impl Lexer {
         Ok(Token::Lit(Lit::Int(number.parse().map_err(|_| {
             error!(
                 ErrorKind::NotANumber,
-                Loc::new(start_row, start_col, end_row, end_col)
+                Loc::new(self.file, start_row, start_col, end_row, end_col)
             )
         })?)))
     }

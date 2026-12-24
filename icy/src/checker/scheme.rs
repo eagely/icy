@@ -1,12 +1,12 @@
 use crate::{
     checker::Constraint,
-    model::{Located, Type, TypeVar},
+    model::{Type, TypeVar},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scheme {
     pub vars: Vec<TypeVar>,
-    pub constraints: Vec<Located<Constraint>>,
+    pub constraints: Vec<Constraint>,
     pub ty: Type,
 }
 

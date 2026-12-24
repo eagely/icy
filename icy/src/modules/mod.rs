@@ -49,7 +49,7 @@ impl Modules {
     }
 
     pub fn compile(mut self, entry: &Path, out_dir: &Path) -> Result<PathBuf> {
-        self.load(entry, Loc::zero())?;
+        self.load(entry, None)?;
 
         let mono_stmts = monomorphizer::monomorphize(take(&mut self.cir), &self.table.intrinsics);
         let mut out = String::new();
@@ -75,7 +75,7 @@ impl Modules {
         std::fs::create_dir_all(out_dir).map_err(|e| {
             error!(
                 ErrorKind::IoError,
-                Loc::zero(),
+                None,
                 format!("Could not create output directory: {e}")
             )
         })?;
@@ -84,7 +84,7 @@ impl Modules {
         Ok(out_path)
     }
 
-    fn resolve_path(&self, base: &Path, path: &Path, loc: Loc) -> Result<PathBuf> {
+    fn resolve_path(&self, base: &Path, path: &Path, loc: Option<Loc>) -> Result<PathBuf> {
         let path = if path.is_absolute() {
             path
         } else {
@@ -101,12 +101,12 @@ impl Modules {
         }
     }
 
-    fn load(&mut self, path: &Path, loc: Loc) -> Result<Rc<ModuleInterface>> {
+    fn load(&mut self, path: &Path, loc: Option<Loc>) -> Result<Rc<ModuleInterface>> {
         let canonical_entry = self.resolve_path(&self.cwd, path, loc)?;
         self.load_canonical(&canonical_entry, loc)
     }
 
-    fn load_canonical(&mut self, path: &Path, loc: Loc) -> Result<Rc<ModuleInterface>> {
+    fn load_canonical(&mut self, path: &Path, loc: Option<Loc>) -> Result<Rc<ModuleInterface>> {
         if let Some(interface) = self.interfaces.get(path) {
             return Ok(interface.clone());
         }
@@ -131,7 +131,7 @@ impl Modules {
     fn load_inner(
         &mut self,
         path: &Path,
-        loc: Loc,
+        loc: Option<Loc>,
         out: &mut String,
     ) -> Result<Rc<ModuleInterface>> {
         let source = read_to_string(path).map_err(|e| {
@@ -142,10 +142,11 @@ impl Modules {
             )
         })?;
         let base = path.parent().unwrap_or_ice(
-            loc,
+            Loc::zero(),
             "a successfully-read file path must have a parent directory",
         );
-        let tokens = lexer::lex(&source)?;
+        let file = self.display_path(path).display().to_string().leak();
+        let tokens = lexer::lex(&source, file)?;
         let mut ast = parser::parse(tokens)?;
 
         let pretty = ast.iter().map(|s| parser::Pretty(&s.node));
@@ -157,8 +158,8 @@ impl Modules {
                 path: import_path, ..
             } = &mut stmt.node
             {
-                let canon = self.resolve_path(base, &import_path.node, import_path.loc)?;
-                let interface = self.load_canonical(&canon, import_path.loc)?;
+                let canon = self.resolve_path(base, &import_path.node, Some(import_path.loc))?;
+                let interface = self.load_canonical(&canon, Some(import_path.loc))?;
                 imports.insert(canon.clone(), interface);
                 import_path.node = canon;
             }
