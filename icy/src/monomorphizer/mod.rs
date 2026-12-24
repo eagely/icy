@@ -503,10 +503,7 @@ fn split_templates(
 
 fn to_mono_type(ty: &Type, subst: &HashMap<TypeVar, MonoType>) -> MonoType {
     match ty.chase() {
-        Type::Var(n) => subst
-            .get(&n)
-            .cloned()
-            .unwrap_or_else(|| unimplemented!("unconstrained type variable")),
+        Type::Var(n) => subst.get(&n).cloned().unwrap_or(MonoType::Unit),
         Type::Bool => MonoType::Bool,
         Type::Int => MonoType::Int,
         Type::Float => MonoType::Float,
