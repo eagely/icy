@@ -497,6 +497,14 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn with_child_env<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let parent = self.env.clone();
+        self.env = TypeEnv::child_of(parent.clone());
+        let out = f(self);
+        self.env = parent;
+        out
+    }
+
     fn infer_expr(&mut self, expr: Located<ResolvedExpr>) -> Result<Located<TypedExpr>> {
         let (kind, ty) = match expr.node {
             ResolvedExpr::Lit(value) => {
@@ -697,28 +705,22 @@ impl<'a> Checker<'a> {
                     ty,
                 )
             }
-            ResolvedExpr::Lambda { pattern, body } => {
-                let parent_env = self.env.clone();
-
+            ResolvedExpr::Lambda { pattern, body } => self.with_child_env(|c| {
                 let param_type = Type::fresh();
-
-                self.env = TypeEnv::child_of(parent_env.clone());
                 let mut bound = HashMap::new();
-                self.bind_pattern(&pattern, param_type.clone(), &mut bound, self.symbols)?;
+                c.bind_pattern(&pattern, param_type.clone(), &mut bound, c.symbols)?;
                 for (name, ty) in bound {
-                    self.env.borrow_mut().set_mono(name, ty);
+                    c.env.borrow_mut().set_mono(name, ty);
                 }
 
-                let body = Box::new(self.infer_expr(*body)?);
-                self.env = parent_env;
-
+                let body = Box::new(c.infer_expr(*body)?);
                 let ty = Type::Arrow {
                     param: Box::new(param_type.zonk()),
                     ret: Box::new(body.node.ty.clone()),
                 };
 
-                (TypedExprKind::Lambda { pattern, body }, ty)
-            }
+                Ok((TypedExprKind::Lambda { pattern, body }, ty))
+            })?,
             ResolvedExpr::List { elements } => {
                 let mut elements = elements.into_iter();
                 match elements.next() {
@@ -875,15 +877,12 @@ impl<'a> Checker<'a> {
                 };
                 (TypedExprKind::Field { object, index }, field_type)
             }
-            ResolvedExpr::Block { stmts, result } => {
-                let parent_env = self.env.clone();
-                self.env = TypeEnv::child_of(parent_env.clone());
-                let stmts = self.infer_block(stmts)?;
-                let result = Box::new(self.infer_expr(*result)?);
-                self.env = parent_env;
+            ResolvedExpr::Block { stmts, result } => self.with_child_env(|c| {
+                let stmts = c.infer_block(stmts)?;
+                let result = Box::new(c.infer_expr(*result)?);
                 let ty = result.node.ty.zonk();
-                (TypedExprKind::Block { stmts, result }, ty)
-            }
+                Ok((TypedExprKind::Block { stmts, result }, ty))
+            })?,
         };
         Ok(TypedExpr::new(kind, ty).at(expr.loc))
     }
@@ -922,34 +921,26 @@ impl<'a> Checker<'a> {
                     }
                 }
 
-                let parent_env = self.env.clone();
-                self.env = TypeEnv::child_of(parent_env.clone());
-
                 let mut typed_clauses = Vec::with_capacity(clauses.len());
                 for clause in clauses {
                     let ResolvedClause { patterns, body } = clause;
-                    let fn_env = self.env.clone();
-                    self.env = TypeEnv::child_of(fn_env.clone());
-                    for (pat, param_type) in patterns.iter().zip(&param_types) {
-                        let mut bound = HashMap::new();
-                        self.bind_pattern(pat, param_type.clone(), &mut bound, self.symbols)?;
-                        for (name, ty) in bound {
-                            self.env.borrow_mut().set_mono(name, ty);
+                    let body = self.with_child_env(|c| {
+                        for (pat, param_type) in patterns.iter().zip(&param_types) {
+                            let mut bound = HashMap::new();
+                            c.bind_pattern(pat, param_type.clone(), &mut bound, c.symbols)?;
+                            for (name, ty) in bound {
+                                c.env.borrow_mut().set_mono(name, ty);
+                            }
                         }
-                    }
-
-                    let body = self.infer_expr(body)?;
+                        c.infer_expr(body)
+                    })?;
                     body.node.ty.unify(&ret_type, body.loc, self.symbols)?;
-
-                    self.env = fn_env;
                     typed_clauses.push(TypedClause { patterns, body });
                 }
 
                 self.check_exhaustiveness(&typed_clauses, &param_types, loc)?;
                 let ty = self_type.zonk();
                 self.forbid_unit_return(&ty, loc)?;
-
-                self.env = parent_env;
 
                 let scheme = declared
                     .as_ref()
@@ -964,12 +955,9 @@ impl<'a> Checker<'a> {
             }
             ResolvedStmt::Expr(expr) => TypedStmt::Expr(self.infer_expr(expr.at(stmt.loc))?.node),
             ResolvedStmt::Impure(stmts) => {
-                let parent_env = self.env.clone();
                 let was_pure = self.ctx.pure;
-                self.env = TypeEnv::child_of(parent_env.clone());
                 self.ctx.pure = false;
-                let stmts_result = self.infer_block(stmts);
-                self.env = parent_env;
+                let stmts_result = self.with_child_env(|c| c.infer_block(stmts));
                 self.ctx.pure = was_pure;
                 TypedStmt::Block(stmts_result?)
             }
