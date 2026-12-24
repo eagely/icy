@@ -23,12 +23,12 @@ use crate::{
     diagnostics::{ErrorKind, Result, UnwrapOrIce as _, Warning, WarningKind},
     err,
     intrinsics::Intrinsic,
-    model::{BinOp, Lit, Loc, Located, LocatedExt, Pat, Type, TypeDef, TypeDefs, TypeVar, UnaryOp},
+    model::{BinOp, Loc, Located, LocatedExt, Pat, Type, TypeDef, TypeDefs, TypeVar, UnaryOp},
     resolver::{
         ResolvedClause, ResolvedExpr, ResolvedFunction, ResolvedStmt, Signature, SymbolId, Symbols,
     },
 };
-use exhaustiveness::Ctor;
+use exhaustiveness::check_exhaustiveness;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -308,143 +308,6 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(())
-    }
-
-    fn is_irrefutable(pattern: &Pat) -> bool {
-        match pattern {
-            Pat::Any | Pat::Param(_) => true,
-            Pat::Group { patterns } => patterns.iter().any(|p| Self::is_irrefutable(&p.node)),
-            _ => false,
-        }
-    }
-
-    fn check_exhaustiveness(
-        &self,
-        definitions: &[TypedClause],
-        param_types: &[Type],
-        loc: Loc,
-    ) -> Result<()> {
-        let rows: Vec<Vec<Pat>> = definitions
-            .iter()
-            .map(|c| c.patterns.iter().map(|p| p.node.clone()).collect())
-            .collect();
-
-        if let Some(witness) = self.find_unmatched_matrix(&rows, param_types) {
-            return err!(
-                ErrorKind::NonExhaustiveMatch,
-                loc,
-                format!(
-                    "Non-exhaustive patterns: missing case for {}",
-                    witness.join(" ")
-                )
-            );
-        }
-        Ok(())
-    }
-
-    fn find_unmatched_matrix(&self, rows: &[Vec<Pat>], types: &[Type]) -> Option<Vec<String>> {
-        if types.is_empty() {
-            return if rows.is_empty() {
-                Some(Vec::new())
-            } else {
-                None
-            };
-        }
-
-        if rows.iter().any(|row| row.iter().all(Self::is_irrefutable)) {
-            return None;
-        }
-
-        let rows = Self::expand_first_column(rows);
-        let first_type = types[0].zonk();
-        let rest_types = &types[1..];
-
-        if rows.iter().all(|row| Self::is_irrefutable(&row[0])) {
-            let default_rows: Vec<Vec<Pat>> = rows.iter().map(|row| row[1..].to_vec()).collect();
-            return self
-                .find_unmatched_matrix(&default_rows, rest_types)
-                .map(|mut witness| {
-                    witness.insert(0, "_".to_string());
-                    witness
-                });
-        }
-
-        match Ctor::of(&first_type, self.type_defs, self.symbols) {
-            None => {
-                let default_rows: Vec<Vec<Pat>> = rows
-                    .iter()
-                    .filter(|row| Self::is_irrefutable(&row[0]))
-                    .map(|row| row[1..].to_vec())
-                    .collect();
-
-                self.find_unmatched_matrix(&default_rows, rest_types)
-                    .map(|mut witness| {
-                        witness.insert(0, "_".to_string());
-                        witness
-                    })
-            }
-            Some(ctors) => {
-                for ctor in ctors {
-                    let spec_rows: Vec<Vec<Pat>> = rows
-                        .iter()
-                        .filter_map(|row| {
-                            Self::specialize_row(&row[0], &ctor).map(|mut fields| {
-                                fields.extend(row[1..].iter().cloned());
-                                fields
-                            })
-                        })
-                        .collect();
-
-                    let sub_types: Vec<Type> = ctor
-                        .field_types(&first_type)
-                        .into_iter()
-                        .chain(rest_types.iter().cloned())
-                        .collect();
-
-                    if let Some(mut witness) = self.find_unmatched_matrix(&spec_rows, &sub_types) {
-                        let rest_witness = witness.split_off(ctor.arity());
-                        let mut result = vec![ctor.render(&witness)];
-                        result.extend(rest_witness);
-                        return Some(result);
-                    }
-                }
-                None
-            }
-        }
-    }
-
-    fn expand_first_column(rows: &[Vec<Pat>]) -> Vec<Vec<Pat>> {
-        let mut out = Vec::new();
-        for row in rows {
-            match &row[0] {
-                Pat::Group { patterns } => {
-                    for alt in patterns {
-                        let mut new_row = row.clone();
-                        new_row[0] = alt.node.clone();
-                        out.push(new_row);
-                    }
-                }
-                _ => out.push(row.clone()),
-            }
-        }
-        out
-    }
-
-    fn specialize_row(pattern: &Pat, ctor: &Ctor) -> Option<Vec<Pat>> {
-        match (pattern, ctor) {
-            (Pat::Any | Pat::Param(_), _) => Some(vec![Pat::Any; ctor.arity()]),
-            (Pat::Lit(Lit::Bool(true)), Ctor::True)
-            | (Pat::Lit(Lit::Bool(false)), Ctor::False)
-            | (Pat::EmptyList, Ctor::Empty) => Some(Vec::new()),
-            (Pat::Cons { x, xs }, Ctor::Cons) => Some(vec![x.node.clone(), xs.node.clone()]),
-            (Pat::Ctor { tag, .. }, Ctor::Variant { tag: ctor_tag, .. }) if tag == ctor_tag => {
-                Some(Vec::new())
-            }
-            (Pat::Group { .. }, _) => {
-                unreachable!("Group patterns are expanded before specialization")
-            }
-            _ => None,
-        }
     }
 
     fn bind_pattern(
@@ -938,7 +801,13 @@ impl<'a> Checker<'a> {
                     typed_clauses.push(TypedClause { patterns, body });
                 }
 
-                self.check_exhaustiveness(&typed_clauses, &param_types, loc)?;
+                check_exhaustiveness(
+                    &typed_clauses,
+                    &param_types,
+                    loc,
+                    self.type_defs,
+                    self.symbols,
+                )?;
                 let ty = self_type.zonk();
                 self.forbid_unit_return(&ty, loc)?;
 
