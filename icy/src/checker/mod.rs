@@ -416,115 +416,7 @@ impl<'a> Checker<'a> {
                 (TypedExprKind::Unary { op: op.node, expr }, ty)
             }
             ResolvedExpr::Binary { left, op, right } => {
-                let left = Box::new(self.infer_expr(*left)?);
-                let right = Box::new(self.infer_expr(*right)?);
-                let left_type = left.node.ty.zonk();
-                let right_type = right.node.ty.zonk();
-
-                left_type.unify(&right_type, expr.loc, self.symbols)?;
-                let left_type = left_type.zonk();
-
-                let ty = match op.node {
-                    BinOp::Add => match left_type {
-                        Type::Float => Type::Float,
-                        Type::Int => Type::Int,
-                        Type::Str => Type::Str,
-                        Type::Var(v) => {
-                            self.ctx
-                                .constraints
-                                .push(Constraint::Addable(v.clone()).at(op.loc));
-                            Type::Var(v)
-                        }
-                        _ => {
-                            return err!(
-                                ErrorKind::TypeMismatch,
-                                left.loc,
-                                format!(
-                                    "Incorrect types for `{op}`, expected Float, Int, or Str, found {}",
-                                    left_type.display(self.symbols)
-                                )
-                            );
-                        }
-                    },
-                    BinOp::Sub | BinOp::Mul | BinOp::Div => match left_type {
-                        Type::Int => Type::Int,
-                        Type::Float => Type::Float,
-                        Type::Var(v) => {
-                            self.ctx
-                                .constraints
-                                .push(Constraint::Numeric(v.clone()).at(op.loc));
-                            Type::Var(v)
-                        }
-                        _ => {
-                            return err!(
-                                ErrorKind::TypeMismatch,
-                                left.loc,
-                                format!(
-                                    "Incorrect types for `{op}`, expected Float or Int, found {}",
-                                    left_type.display(self.symbols)
-                                )
-                            );
-                        }
-                    },
-                    BinOp::Pow | BinOp::Mod => {
-                        match left_type.unify(&Type::Int, left.loc, self.symbols) {
-                            Ok(a) => a,
-                            Err(e) if e.kind == ErrorKind::TypeMismatch => {
-                                return err!(
-                                    ErrorKind::TypeMismatch,
-                                    op.loc,
-                                    format!(
-                                        "Incorrect types for `{op}`, expected Int, found {}",
-                                        left_type.display(self.symbols)
-                                    )
-                                );
-                            }
-                            Err(e) => return Err(e),
-                        }
-                        Type::Int
-                    }
-                    BinOp::And | BinOp::Or | BinOp::Xor => match left_type {
-                        Type::Bool => Type::Bool,
-                        Type::Int => Type::Int,
-                        _ => {
-                            return err!(
-                                ErrorKind::TypeMismatch,
-                                left.loc,
-                                format!(
-                                    "Incorrect types for `{op}`, expected Bool or Int, found {}",
-                                    left_type.display(self.symbols)
-                                )
-                            );
-                        }
-                    },
-                    BinOp::Eq | BinOp::Ne => Type::Bool,
-                    BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le => match left_type {
-                        Type::Float | Type::Int => Type::Bool,
-                        Type::Var(v) => {
-                            self.ctx.constraints.push(Constraint::Numeric(v).at(op.loc));
-                            Type::Bool
-                        }
-                        _ => {
-                            return err!(
-                                ErrorKind::TypeMismatch,
-                                left.loc,
-                                format!(
-                                    "Incorrect types for `{op}`, expected Float or Int, found {}",
-                                    left_type.display(self.symbols)
-                                )
-                            );
-                        }
-                    },
-                };
-
-                (
-                    TypedExprKind::Binary {
-                        left,
-                        op: op.node,
-                        right,
-                    },
-                    ty,
-                )
+                self.infer_binary(*left, op, *right, expr.loc)?
             }
             ResolvedExpr::Call { function, arg } => {
                 let function = Box::new(self.infer_expr(*function)?);
@@ -620,126 +512,12 @@ impl<'a> Checker<'a> {
                 }
             }
             ResolvedExpr::StructLit { owner, fields } => {
-                let (params, declared) = match self.type_defs.get(&owner) {
-                    Some(TypeDef::Struct { params, fields }) => (params.clone(), fields.clone()),
-                    _ => {
-                        return err!(
-                            ErrorKind::UnsupportedExpr,
-                            expr.loc,
-                            format!("`{}` is not a struct", self.symbols[owner].node)
-                        );
-                    }
-                };
-                let mapping: HashMap<TypeVar, Type> = params
-                    .iter()
-                    .map(|param| (param.clone(), Type::fresh()))
-                    .collect();
-
-                let mut provided: HashMap<String, Located<ResolvedExpr>> =
-                    HashMap::with_capacity(fields.len());
-                for (name, value) in fields {
-                    if !declared
-                        .iter()
-                        .any(|(field, _)| self.symbols[*field].node == name.node)
-                    {
-                        return err!(
-                            ErrorKind::InvalidIdentifier,
-                            name.loc,
-                            format!(
-                                "Struct `{}` has no field `{}`",
-                                self.symbols[owner].node, name.node
-                            )
-                        );
-                    }
-                    if provided.insert(name.node.clone(), value).is_some() {
-                        return err!(
-                            ErrorKind::DuplicateName,
-                            name.loc,
-                            format!("Field `{}` is specified more than once", name.node)
-                        );
-                    }
-                }
-
-                let mut typed = Vec::with_capacity(declared.len());
-                for (field, field_type) in &declared {
-                    let field_name = self.symbols[*field].node.clone();
-                    let Some(value) = provided.remove(&field_name) else {
-                        return err!(
-                            ErrorKind::InvalidArguments,
-                            expr.loc,
-                            format!(
-                                "Missing field `{field_name}` in `{}`",
-                                self.symbols[owner].node
-                            )
-                        );
-                    };
-                    let value = self.infer_expr(value)?;
-                    value.node.ty.unify(
-                        &field_type.substitute(&mapping),
-                        value.loc,
-                        self.symbols,
-                    )?;
-                    typed.push(value);
-                }
-
-                (
-                    TypedExprKind::StructLit { fields: typed },
-                    Type::Named(
-                        owner,
-                        params.iter().map(|param| mapping[param].clone()).collect(),
-                    ),
-                )
+                self.infer_struct_lit(owner, fields, expr.loc)?
             }
             ResolvedExpr::Ctor { owner, tag, .. } => {
                 (TypedExprKind::Ctor { tag }, self.fresh_named(owner))
             }
-            ResolvedExpr::Field { object, field } => {
-                let object = Box::new(self.infer_expr(*object)?);
-                let (owner, type_args) = match object.node.ty.zonk() {
-                    Type::Named(owner, args) => (owner, args),
-                    other => {
-                        return err!(
-                            ErrorKind::TypeMismatch,
-                            object.loc,
-                            format!(
-                                "Cannot access field `{}` on a value of type {}",
-                                field.node,
-                                other.display(self.symbols)
-                            )
-                        );
-                    }
-                };
-                let (params, declared) = match self.type_defs.get(&owner) {
-                    Some(TypeDef::Struct { params, fields }) => (params.clone(), fields.clone()),
-                    _ => {
-                        return err!(
-                            ErrorKind::UnsupportedExpr,
-                            field.loc,
-                            format!(
-                                "Cannot access field `{}` on enum `{}`",
-                                field.node, self.symbols[owner].node
-                            )
-                        );
-                    }
-                };
-                let mapping: HashMap<TypeVar, Type> = params.into_iter().zip(type_args).collect();
-                let Some((index, field_type)) =
-                    declared.iter().enumerate().find_map(|(index, (sym, ty))| {
-                        (self.symbols[*sym].node == field.node)
-                            .then(|| (index, ty.substitute(&mapping)))
-                    })
-                else {
-                    return err!(
-                        ErrorKind::InvalidIdentifier,
-                        field.loc,
-                        format!(
-                            "Struct `{}` has no field `{}`",
-                            self.symbols[owner].node, field.node
-                        )
-                    );
-                };
-                (TypedExprKind::Field { object, index }, field_type)
-            }
+            ResolvedExpr::Field { object, field } => self.infer_field(*object, &field)?,
             ResolvedExpr::Block { stmts, result } => self.with_child_env(|c| {
                 let stmts = c.infer_block(stmts)?;
                 let result = Box::new(c.infer_expr(*result)?);
@@ -748,6 +526,213 @@ impl<'a> Checker<'a> {
             })?,
         };
         Ok(TypedExpr::new(kind, ty).at(expr.loc))
+    }
+
+    fn infer_binary(
+        &mut self,
+        left: Located<ResolvedExpr>,
+        op: Located<BinOp>,
+        right: Located<ResolvedExpr>,
+        loc: Loc,
+    ) -> Result<(TypedExprKind, Type)> {
+        let left = Box::new(self.infer_expr(left)?);
+        let right = Box::new(self.infer_expr(right)?);
+        let left_type = left.node.ty.zonk();
+        let right_type = right.node.ty.zonk();
+
+        left_type.unify(&right_type, loc, self.symbols)?;
+        let left_type = left_type.zonk();
+
+        let mismatch = |loc, expected| {
+            err!(
+                ErrorKind::TypeMismatch,
+                loc,
+                format!(
+                    "Incorrect types for `{op}`, expected {expected}, found {}",
+                    left_type.display(self.symbols)
+                )
+            )
+        };
+
+        let ty = match op.node {
+            BinOp::Add => match &left_type {
+                Type::Float | Type::Int | Type::Str => left_type,
+                Type::Var(v) => {
+                    self.ctx
+                        .constraints
+                        .push(Constraint::Addable(v.clone()).at(op.loc));
+                    left_type
+                }
+                _ => return mismatch(left.loc, "Float, Int, or Str"),
+            },
+            BinOp::Sub | BinOp::Mul | BinOp::Div => match &left_type {
+                Type::Float | Type::Int => left_type,
+                Type::Var(v) => {
+                    self.ctx
+                        .constraints
+                        .push(Constraint::Numeric(v.clone()).at(op.loc));
+                    left_type
+                }
+                _ => return mismatch(left.loc, "Float or Int"),
+            },
+            BinOp::Pow | BinOp::Mod => {
+                if left_type.unify(&Type::Int, left.loc, self.symbols).is_err() {
+                    return mismatch(op.loc, "Int");
+                }
+                Type::Int
+            }
+            BinOp::And | BinOp::Or | BinOp::Xor => match &left_type {
+                Type::Bool | Type::Int => left_type,
+                _ => return mismatch(left.loc, "Bool or Int"),
+            },
+            BinOp::Eq | BinOp::Ne => Type::Bool,
+            BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le => match &left_type {
+                Type::Float | Type::Int => Type::Bool,
+                Type::Var(v) => {
+                    self.ctx
+                        .constraints
+                        .push(Constraint::Numeric(v.clone()).at(op.loc));
+                    Type::Bool
+                }
+                _ => return mismatch(left.loc, "Float or Int"),
+            },
+        };
+
+        Ok((
+            TypedExprKind::Binary {
+                left,
+                op: op.node,
+                right,
+            },
+            ty,
+        ))
+    }
+
+    fn infer_struct_lit(
+        &mut self,
+        owner: SymbolId,
+        fields: Vec<(Located<String>, Located<ResolvedExpr>)>,
+        loc: Loc,
+    ) -> Result<(TypedExprKind, Type)> {
+        let (params, declared) = match self.type_defs.get(&owner) {
+            Some(TypeDef::Struct { params, fields }) => (params.clone(), fields.clone()),
+            _ => {
+                return err!(
+                    ErrorKind::UnsupportedExpr,
+                    loc,
+                    format!("`{}` is not a struct", self.symbols[owner].node)
+                );
+            }
+        };
+        let mapping: HashMap<TypeVar, Type> = params
+            .iter()
+            .map(|param| (param.clone(), Type::fresh()))
+            .collect();
+
+        let mut provided: HashMap<String, Located<ResolvedExpr>> =
+            HashMap::with_capacity(fields.len());
+        for (name, value) in fields {
+            if !declared
+                .iter()
+                .any(|(field, _)| self.symbols[*field].node == name.node)
+            {
+                return err!(
+                    ErrorKind::InvalidIdentifier,
+                    name.loc,
+                    format!(
+                        "Struct `{}` has no field `{}`",
+                        self.symbols[owner].node, name.node
+                    )
+                );
+            }
+            if provided.insert(name.node.clone(), value).is_some() {
+                return err!(
+                    ErrorKind::DuplicateName,
+                    name.loc,
+                    format!("Field `{}` is specified more than once", name.node)
+                );
+            }
+        }
+
+        let mut typed = Vec::with_capacity(declared.len());
+        for (field, field_type) in &declared {
+            let field_name = self.symbols[*field].node.clone();
+            let Some(value) = provided.remove(&field_name) else {
+                return err!(
+                    ErrorKind::InvalidArguments,
+                    loc,
+                    format!(
+                        "Missing field `{field_name}` in `{}`",
+                        self.symbols[owner].node
+                    )
+                );
+            };
+            let value = self.infer_expr(value)?;
+            value
+                .node
+                .ty
+                .unify(&field_type.substitute(&mapping), value.loc, self.symbols)?;
+            typed.push(value);
+        }
+
+        Ok((
+            TypedExprKind::StructLit { fields: typed },
+            Type::Named(
+                owner,
+                params.iter().map(|param| mapping[param].clone()).collect(),
+            ),
+        ))
+    }
+
+    fn infer_field(
+        &mut self,
+        object: Located<ResolvedExpr>,
+        field: &Located<String>,
+    ) -> Result<(TypedExprKind, Type)> {
+        let object = Box::new(self.infer_expr(object)?);
+        let (owner, type_args) = match object.node.ty.zonk() {
+            Type::Named(owner, args) => (owner, args),
+            other => {
+                return err!(
+                    ErrorKind::TypeMismatch,
+                    object.loc,
+                    format!(
+                        "Cannot access field `{}` on a value of type {}",
+                        field.node,
+                        other.display(self.symbols)
+                    )
+                );
+            }
+        };
+        let (params, declared) = match self.type_defs.get(&owner) {
+            Some(TypeDef::Struct { params, fields }) => (params.clone(), fields.clone()),
+            _ => {
+                return err!(
+                    ErrorKind::UnsupportedExpr,
+                    field.loc,
+                    format!(
+                        "Cannot access field `{}` on enum `{}`",
+                        field.node, self.symbols[owner].node
+                    )
+                );
+            }
+        };
+        let mapping: HashMap<TypeVar, Type> = params.into_iter().zip(type_args).collect();
+        let Some((index, field_type)) =
+            declared.iter().enumerate().find_map(|(index, (sym, ty))| {
+                (self.symbols[*sym].node == field.node).then(|| (index, ty.substitute(&mapping)))
+            })
+        else {
+            return err!(
+                ErrorKind::InvalidIdentifier,
+                field.loc,
+                format!(
+                    "Struct `{}` has no field `{}`",
+                    self.symbols[owner].node, field.node
+                )
+            );
+        };
+        Ok((TypedExprKind::Field { object, index }, field_type))
     }
 
     fn infer_stmt(&mut self, stmt: Located<ResolvedStmt>) -> Result<Option<Located<TypedStmt>>> {
