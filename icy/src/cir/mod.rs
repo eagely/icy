@@ -13,6 +13,7 @@ use crate::{
     resolver::SymbolId,
 };
 use oxc_index::IndexVec;
+use std::collections::BTreeMap;
 
 pub fn lower(
     stmts: Vec<Located<TypedStmt>>,
@@ -331,35 +332,31 @@ impl<'sym> Cir<'sym> {
                 Self::compile_pattern(*xs, tail_expr, conjuncts, bindings);
             }
             Pat::Group { patterns } => {
-                let mut first_bindings = None;
+                let mut conds = Vec::new();
+                let mut matches: BTreeMap<_, Vec<_>> = BTreeMap::new();
 
-                let conds: Vec<_> = patterns
-                    .into_iter()
-                    .map(|alt| {
-                        let mut sub_conjuncts = Vec::new();
-                        let mut sub_bindings = Vec::new();
-                        Self::compile_pattern(
-                            alt,
-                            scrutinee.clone(),
-                            &mut sub_conjuncts,
-                            &mut sub_bindings,
-                        );
+                for alt in patterns {
+                    let mut sub_conjuncts = Vec::new();
+                    let mut sub_bindings = Vec::new();
+                    Self::compile_pattern(
+                        alt,
+                        scrutinee.clone(),
+                        &mut sub_conjuncts,
+                        &mut sub_bindings,
+                    );
 
-                        if first_bindings.is_none() {
-                            first_bindings = Some(sub_bindings);
-                        }
+                    let cond = and_all(sub_conjuncts, loc);
+                    for (sym, value) in sub_bindings {
+                        matches.entry(sym).or_default().push((cond.clone(), value));
+                    }
+                    conds.push(cond);
+                }
 
-                        sub_conjuncts
-                    })
-                    .collect();
-
-                conjuncts.push(or_all(
-                    conds.into_iter().map(|cs| and_all(cs, loc)).collect(),
-                    loc,
-                ));
-
-                if let Some(f_b) = first_bindings {
-                    bindings.extend(f_b);
+                conjuncts.push(or_all(conds, loc));
+                for (sym, branches) in matches {
+                    let ty = branches[0].1.node.ty.clone();
+                    let value = CirExpr::new(CirExprKind::ExhaustiveMatch { branches }, ty).at(loc);
+                    bindings.push((sym, value));
                 }
             }
             Pat::Lit(value) => {

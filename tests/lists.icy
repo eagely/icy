@@ -39,6 +39,9 @@ sumPair _ = 0;
 innerOfSingle [[x]] = x;
 innerOfSingle _ = 0;
 
+lastOfTwo ([x] | [_, x]) = x;
+lastOfTwo _ = 0;
+
 nums = [10, 20, 30, 40];
 
 impure {
@@ -48,6 +51,8 @@ impure {
   assert (sumPair [1] == 0);
   assert (innerOfSingle [[5]] == 5);
   assert (innerOfSingle [[5, 6]] == 0);
+  assert (lastOfTwo [1] == 1);
+  assert (lastOfTwo [1, 2] == 2);
 
   assert (head 0 (cons 1 [2, 3]) == 1);
   assert (head 0 [] == 0);
