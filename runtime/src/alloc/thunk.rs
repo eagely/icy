@@ -50,7 +50,7 @@ pub unsafe extern "C" fn thunk_force(thunk: *mut Thunk) -> *mut c_void {
             UNEVALUATED => {
                 (*thunk).state = EVALUATING;
                 let func: ThunkFn = mem::transmute((*thunk).func);
-                let value = func((*thunk).env);
+                let value = func(mem::take(&mut (*thunk).env));
                 (*thunk).value = value;
                 (*thunk).state = EVALUATED;
                 value
