@@ -43,6 +43,18 @@ inc x = x + 1;
 identity : a -> a;
 identity x = x;
 
+reverse xs = reverseOnto xs [];
+
+reverseOnto [] acc = acc;
+reverseOnto (cons x xs) acc = reverseOnto xs (cons x acc);
+
+odds (cons _ xs) = evens xs;
+odds [] = [];
+
+evens : [a] -> [a];
+evens (cons x xs) = cons x (odds xs);
+evens [] = [];
+
 pair = Pair { first: 1, second: "one" };
 
 boxed = Box { value: 7 };
@@ -67,4 +79,9 @@ impure {
   assert (twice inc 0 == 2);
   assert (compose inc inc 0 == 2);
   assert (const 1 "ignored" == 1);
+
+  assert (reverse [1, 2, 3] == [3, 2, 1]);
+  assert (reverse ["a", "b"] == ["b", "a"]);
+  assert (evens [1, 2, 3] == [1, 3]);
+  assert (odds ["a", "b", "c"] == ["b"]);
 };

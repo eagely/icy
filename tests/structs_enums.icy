@@ -15,6 +15,11 @@ getY p = p.y;
 shift : Point -> Int -> Point;
 shift p dx = Point { x: p.x + dx, y: p.y };
 
+width : Line -> Int;
+width l = between l.a l.b;
+
+between p q = q.x - p.x;
+
 name : Color -> Int;
 name Color.Red = 1;
 name Color.Green = 2;
@@ -45,6 +50,7 @@ impure {
   assert (line.b.y == 4);
   assert (getX (shift point 5) == 6);
   assert (getY unforced == 5);
+  assert (width line == 2);
 
   assert (name Color.Red == 1);
   assert (name Color.Green == 2);

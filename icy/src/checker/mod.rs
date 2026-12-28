@@ -32,7 +32,7 @@ use exhaustiveness::check_exhaustiveness;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    mem::take,
+    mem,
     rc::Rc,
 };
 
@@ -59,6 +59,7 @@ struct Checker<'a> {
     env: Rc<RefCell<TypeEnv>>,
     ctx: InferCtx,
     warnings: Vec<Warning>,
+    unchecked: HashMap<SymbolId, (Located<ResolvedStmt>, Rc<RefCell<TypeEnv>>)>,
     symbols: &'a Symbols,
     type_defs: &'a mut TypeDefs,
 }
@@ -74,6 +75,7 @@ impl<'a> Checker<'a> {
             env,
             ctx,
             warnings: Vec::new(),
+            unchecked: HashMap::new(),
             symbols,
             type_defs,
         }
@@ -102,7 +104,7 @@ impl<'a> Checker<'a> {
                 .copied()
                 .filter_map(|sym| self.env.borrow().get(sym).map(|scheme| (sym, scheme)))
                 .collect(),
-            warnings: take(&mut self.warnings),
+            warnings: mem::take(&mut self.warnings),
         }
     }
 
@@ -115,12 +117,15 @@ impl<'a> Checker<'a> {
                     clauses,
                 }) => {
                     let arity = clauses.first().map_or(0, |c| c.patterns.len());
-                    let self_type = declared.as_ref().map_or_else(
-                        || Type::curried((0..arity).map(|_| Type::fresh()), Type::fresh()),
-                        |sig| self.instantiate(&Self::scheme_from_declaration(sig), sig.loc),
+                    let params = (0..arity).map(|_| Type::fresh());
+                    let scheme = declared.as_ref().map_or_else(
+                        || Scheme::mono(Type::curried(params, Type::fresh())),
+                        Self::scheme_from_declaration,
                     );
 
-                    self.env.borrow_mut().set_mono(*sym, self_type);
+                    self.env.borrow_mut().set(*sym, scheme);
+                    self.unchecked
+                        .insert(*sym, (stmt.clone(), self.env.clone()));
                 }
                 ResolvedStmt::Enum {
                     name,
@@ -180,8 +185,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn env_free_vars(env: &Rc<RefCell<TypeEnv>>, skip: SymbolId) -> HashSet<TypeVar> {
+    fn env_free_vars(env: Option<&Rc<RefCell<TypeEnv>>>, skip: SymbolId) -> HashSet<TypeVar> {
         let mut out = HashSet::new();
+        let Some(env) = env else { return out };
         for (sym, scheme) in &env.borrow().bindings {
             if *sym == skip {
                 continue;
@@ -189,24 +195,22 @@ impl<'a> Checker<'a> {
             let mut vars = HashSet::new();
             scheme.ty.zonk().free_vars(&mut vars);
             for v in &scheme.vars {
-                vars.remove(v);
+                vars.remove(&v.root());
             }
             out.extend(vars);
         }
 
-        if let Some(parent) = &env.borrow().parent {
-            out.extend(Self::env_free_vars(parent, skip));
-        }
+        out.extend(Self::env_free_vars(env.borrow().parent.as_ref(), skip));
         out
     }
 
-    fn generalize(&mut self, ty: &Type, skip: SymbolId) -> Scheme {
+    fn generalize(&mut self, ty: &Type, env_vars: &HashSet<TypeVar>) -> Scheme {
         let mut type_vars = HashSet::new();
         ty.free_vars(&mut type_vars);
-        let env_vars = Self::env_free_vars(&self.env, skip);
-        let vars: Vec<TypeVar> = type_vars.difference(&env_vars).cloned().collect();
+        let vars: Vec<TypeVar> = type_vars.difference(env_vars).cloned().collect();
 
-        let (mine, rest): (Vec<_>, _) = take(&mut self.ctx.constraints).into_iter().partition(|c| {
+        let constraints = mem::take(&mut self.ctx.constraints);
+        let (mine, rest): (Vec<_>, _) = constraints.into_iter().partition(|c| {
             let v = match &c.node {
                 Constraint::Addable(v) | Constraint::Numeric(v) | Constraint::Sized(v) => v,
             };
@@ -224,13 +228,12 @@ impl<'a> Checker<'a> {
         let mapping: HashMap<TypeVar, Type> = scheme
             .vars
             .iter()
-            .cloned()
-            .map(|v| (v, Type::fresh()))
+            .map(|v| (v.root(), Type::fresh()))
             .collect();
         for c in &scheme.constraints {
             let fresh = match c {
                 Constraint::Addable(v) | Constraint::Numeric(v) | Constraint::Sized(v) => {
-                    match mapping.get(v) {
+                    match mapping.get(&v.root()) {
                         Some(Type::Var(fresh)) => fresh.clone(),
                         _ => continue,
                     }
@@ -247,7 +250,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_constraints(&mut self) -> Result<()> {
-        for c in take(&mut self.ctx.constraints) {
+        for c in mem::take(&mut self.ctx.constraints) {
             match c.node {
                 Constraint::Addable(v) => match Type::Var(v).zonk() {
                     Type::Float | Type::Int | Type::Str => {}
@@ -375,6 +378,7 @@ impl<'a> Checker<'a> {
                 (TypedExprKind::Lit(value), ty)
             }
             ResolvedExpr::Ident(sym) => {
+                self.look_ahead(sym);
                 let scheme = &self
                     .env
                     .borrow()
@@ -743,13 +747,14 @@ impl<'a> Checker<'a> {
                 declared,
                 clauses,
             }) => {
+                self.unchecked.remove(&sym);
                 let arity = clauses.first().map_or(0, |c| c.patterns.len());
                 let hoisted = self
                     .env
                     .borrow()
                     .get(sym)
                     .unwrap_or_ice_with(loc, || format!("`{sym:?}` was not hoisted"));
-                let self_type = self.instantiate(&hoisted, loc);
+                let self_type = hoisted.ty.clone();
 
                 let mut ret_type = self_type.clone();
                 let mut param_types = Vec::with_capacity(arity);
@@ -773,6 +778,7 @@ impl<'a> Checker<'a> {
                 for clause in clauses {
                     let ResolvedClause { patterns, body } = clause;
                     let body = self.with_child_env(|c| {
+                        c.env.borrow_mut().set_mono(sym, self_type.clone());
                         for (pat, param_type) in patterns.iter().zip(&param_types) {
                             let mut bound = HashMap::new();
                             c.bind_pattern(pat, param_type.clone(), &mut bound, c.symbols)?;
@@ -796,9 +802,30 @@ impl<'a> Checker<'a> {
                 let ty = self_type.zonk();
                 self.forbid_unit_return(&ty, loc)?;
 
-                let scheme = declared
-                    .as_ref()
-                    .map_or_else(|| self.generalize(&ty, sym), Self::scheme_from_declaration);
+                let free: HashSet<TypeVar> = hoisted
+                    .vars
+                    .iter()
+                    .map(TypeVar::root)
+                    .filter(|v| v.resolved().is_none())
+                    .collect();
+                if free.len() < hoisted.vars.len() {
+                    return err!(
+                        ErrorKind::TypeMismatch,
+                        loc,
+                        format!(
+                            "Function declaration is more general than its definition, which has type {}",
+                            ty.display(self.symbols)
+                        )
+                    );
+                }
+
+                let env = if declared.is_some() {
+                    self.env.borrow().parent.clone()
+                } else {
+                    Some(self.env.clone())
+                };
+                let env_vars = Self::env_free_vars(env.as_ref(), sym);
+                let scheme = self.generalize(&ty, &env_vars);
                 self.env.borrow_mut().set(sym, scheme);
 
                 TypedStmt::Function(TypedFunction {
@@ -833,6 +860,17 @@ impl<'a> Checker<'a> {
             .into_iter()
             .flatten()
             .collect())
+    }
+
+    fn look_ahead(&mut self, sym: SymbolId) {
+        let Some((function, env)) = self.unchecked.remove(&sym) else {
+            return;
+        };
+        let env = mem::replace(&mut self.env, env);
+        let constraints = mem::take(&mut self.ctx.constraints);
+        let _ = self.infer_stmt(function);
+        self.env = env;
+        self.ctx.constraints = constraints;
     }
 
     /// Verifies that actions are only used inside impure environments and erases the `Action` marker.

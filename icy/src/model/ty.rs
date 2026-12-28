@@ -31,6 +31,13 @@ impl TypeVar {
         self.0.resolved.borrow().clone()
     }
 
+    pub fn root(&self) -> Self {
+        match self.resolved() {
+            Some(Type::Var(v)) => v.root(),
+            _ => self.clone(),
+        }
+    }
+
     pub fn set_resolved(&self, ty: Type) {
         *self.0.resolved.borrow_mut() = Some(ty);
     }
