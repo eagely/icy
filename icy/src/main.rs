@@ -49,37 +49,32 @@ struct Args {
 fn main() -> ExitCode {
     let args = Args::parse();
     let dumping = !args.dump.is_empty();
-    let mut failed = false;
+    let mut exit_code = ExitCode::SUCCESS;
 
     for (i, input) in args.inputs.into_iter().enumerate() {
         if i > 0 && (dumping || args.run) {
             eprintln!();
         }
 
-        let out = match compile_file(&input, args.dump.clone(), args.quiet) {
-            Ok(out) => out,
+        let code = match compile_file(&input, args.dump.clone(), args.quiet) {
+            Ok(out) if args.run => {
+                if dumping && !args.quiet {
+                    eprintln!();
+                }
+                run(&out, args.quiet)
+            }
+            Ok(_) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
-                failed = true;
-                continue;
+                ExitCode::FAILURE
             }
         };
-
-        if args.run {
-            if dumping && !args.quiet {
-                eprintln!();
-            }
-            if run(&out, args.quiet) != ExitCode::SUCCESS {
-                failed = true;
-            }
+        if code != ExitCode::SUCCESS {
+            exit_code = code;
         }
     }
 
-    if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    exit_code
 }
 
 fn run(file: &Path, quiet: bool) -> ExitCode {
@@ -100,6 +95,7 @@ fn run(file: &Path, quiet: bool) -> ExitCode {
                 {
                     use std::os::unix::process::ExitStatusExt;
                     if let Some(sig) = status.signal() {
+                        eprintln!("`{}` was killed by {status}", file.display());
                         return ExitCode::from((128 + sig) as u8);
                     }
                 }
