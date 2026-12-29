@@ -27,6 +27,8 @@ impure {
   assert (ignoreHead (take 0 ones) == 0);
   assert (sum (take 5 ones) == 5);
   assert (take 1 (take 0 ones) == []);
+  assert (slice (cons 1 { println "rest"; []; }) 0 1 == [1]);
+  assert (take 1 (slice (cons 1 { println "second"; [2]; }) 0 2) == [1]);
   assert (dup { println "shared"; 5; } == 10);
   assert ((if true then 1 else { println "else"; 2; }) == 1);
   assert ({ sharedLet = { println "let-shared"; 3; }; sharedLet + sharedLet; } == 6);

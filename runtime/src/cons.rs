@@ -1,6 +1,6 @@
 use crate::{
-    alloc::thunk::{Thunk, thunk_force, thunk_value},
-    gc::{gc_alloc, gc_alloc_uninit},
+    alloc::thunk::{Thunk, thunk_force, thunk_new, thunk_value},
+    gc::gc_alloc,
 };
 use std::{ffi::c_void, ptr};
 
@@ -32,29 +32,40 @@ pub extern "C" fn list_slice(list: *mut Cons, start: i64, end: i64) -> *mut Cons
     let end = usize::try_from(end).expect("list index is negative");
     assert!(start <= end, "list slice out of bounds");
 
-    let mut current = list;
+    let mut rest = thunk_value(list.cast());
     for _ in 0..start {
-        assert!(!current.is_null(), "list slice out of bounds");
-        current = unsafe { thunk_force((*current).tail.cast::<Thunk>()) }.cast();
+        rest = unsafe { (*force_cell(rest)).tail.cast() };
     }
+    let mut slice = Take {
+        list: rest,
+        count: end - start,
+    };
+    unsafe { take((&raw mut slice).cast()) }.cast()
+}
 
-    let count = end - start;
-    let mut cursor = current;
-    for _ in 0..count {
-        assert!(!cursor.is_null(), "list slice out of bounds");
-        cursor = unsafe { thunk_force((*cursor).tail.cast::<Thunk>()) }.cast();
-    }
+struct Take {
+    list: *mut Thunk,
+    count: usize,
+}
 
-    let heads = gc_alloc_uninit(count * size_of::<*mut c_void>()).cast::<*mut c_void>();
-    for i in 0..count {
-        unsafe { heads.add(i).write((*current).head) };
-        current = unsafe { thunk_force((*current).tail.cast::<Thunk>()) }.cast();
+unsafe extern "C" fn take(env: *mut c_void) -> *mut c_void {
+    unsafe {
+        let Take { list, count } = env.cast::<Take>().read();
+        if count == 0 {
+            return ptr::null_mut();
+        }
+        let cell = force_cell(list);
+        let rest = gc_alloc(Take {
+            list: (*cell).tail.cast(),
+            count: count - 1,
+        });
+        let tail = thunk_new(take as *mut c_void, rest.cast());
+        cons_alloc((*cell).head, tail.cast()).cast()
     }
+}
 
-    let mut result: *mut Cons = ptr::null_mut();
-    for i in (0..count).rev() {
-        let tail = thunk_value(result.cast());
-        result = cons_alloc(unsafe { *heads.add(i) }, tail.cast());
-    }
-    result
+fn force_cell(list: *mut Thunk) -> *mut Cons {
+    let cell = unsafe { thunk_force(list) }.cast::<Cons>();
+    assert!(!cell.is_null(), "list slice out of bounds");
+    cell
 }
