@@ -16,6 +16,12 @@ pub enum Precedence {
     Application,
 }
 
+impl Precedence {
+    pub const fn is_right_associative(self) -> bool {
+        matches!(self, Self::Exponentiation)
+    }
+}
+
 impl From<TokenKind> for Precedence {
     fn from(kind: TokenKind) -> Self {
         match kind {

@@ -753,7 +753,9 @@ impl Parser {
             }
             if let Some(token) = self.current() {
                 let current_precedence = Precedence::from(token.node.kind());
-                if current_precedence > precedence {
+                if current_precedence > precedence
+                    || current_precedence == precedence && precedence.is_right_associative()
+                {
                     left = self.parse_infix(left, current_precedence)?;
                     continue;
                 }
