@@ -1,5 +1,5 @@
-use crate::gc::gc_alloc;
-use std::{ffi::c_void, io::Write as _, mem, ptr};
+use crate::{gc::gc_alloc, process::fail};
+use std::{ffi::c_void, mem, ptr};
 
 /// A memoized computation.
 #[repr(C)]
@@ -55,11 +55,7 @@ pub unsafe extern "C" fn thunk_force(thunk: *mut Thunk) -> *mut c_void {
                 (*thunk).state = EVALUATED;
                 value
             }
-            _ => {
-                let _ = std::io::stdout().flush();
-                eprintln!("<<loop>> (thunk forced while it is being evaluated)");
-                std::process::exit(1);
-            }
+            _ => fail("<<loop>> (thunk forced while it is being evaluated)"),
         }
     }
 }

@@ -2,6 +2,7 @@ use crate::{
     alloc::{primitives::box_str, thunk::thunk_value},
     cons::{Cons, cons_alloc},
     gc::{gc_alloc_atomic, gc_alloc_uninit},
+    process::fail,
 };
 use std::{io::stdin, ptr, slice, str::from_utf8};
 
@@ -47,16 +48,15 @@ pub extern "C" fn str_eq(a: Str, b: Str) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn str_slice(s: Str, start: i64, end: i64) -> Str {
-    let len = usize::try_from(s.len).expect("string length exceeds address space");
-    let start = usize::try_from(start).expect("string index is negative");
-    let end = usize::try_from(end).expect("string index is negative");
-    assert!(start <= end && end <= len, "string slice out of bounds");
+    if start < 0 || start > end || end > s.len as i64 {
+        fail("string slice out of bounds");
+    }
+    let (start, end) = (start as usize, end as usize);
 
-    let bytes = unsafe { slice::from_raw_parts(s.data, len) };
-    assert!(
-        is_char_boundary(bytes, start) && is_char_boundary(bytes, end),
-        "string slice is not on UTF-8 boundaries"
-    );
+    let bytes = unsafe { slice::from_raw_parts(s.data, s.len as usize) };
+    if !is_char_boundary(bytes, start) || !is_char_boundary(bytes, end) {
+        fail("string slice is not on UTF-8 boundaries");
+    }
 
     Str {
         len: (end - start) as u64,
@@ -112,7 +112,7 @@ pub extern "C" fn str_split(s: Str, delim: Str) -> *mut Cons {
 pub extern "C" fn str_to_int(s: Str) -> i64 {
     let s = unsafe { s.as_rust_str() };
     s.parse()
-        .unwrap_or_else(|e| panic!("could not parse `{s}` as Int: {e}"))
+        .unwrap_or_else(|e| fail(format!("could not parse `{s}` as Int: {e}")))
 }
 
 #[unsafe(no_mangle)]
@@ -135,9 +135,10 @@ pub extern "C" fn readln() -> Str {
 #[unsafe(no_mangle)]
 pub extern "C" fn readfile(path: Str) -> Str {
     let path = unsafe { path.as_rust_str() };
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("could not read file `{path}`: {e}"));
+    let bytes =
+        std::fs::read(path).unwrap_or_else(|e| fail(format!("could not read file `{path}`: {e}")));
     let text = String::from_utf8(bytes)
-        .unwrap_or_else(|e| panic!("file `{path}` is not valid UTF-8: {e}"));
+        .unwrap_or_else(|e| fail(format!("file `{path}` is not valid UTF-8: {e}")));
 
     str_from_bytes(text.into_bytes())
 }

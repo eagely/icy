@@ -1,11 +1,11 @@
-use crate::alloc::Str;
+use crate::{alloc::Str, process::fail};
 use std::io::{self, Write as _};
 
 fn write(s: &str) {
     let mut stdout = io::stdout().lock();
     stdout
         .write_all(s.as_bytes())
-        .expect("failed to write to stdout");
+        .unwrap_or_else(|e| fail(format!("could not write to stdout: {e}")));
 }
 
 #[unsafe(no_mangle)]
@@ -38,12 +38,9 @@ pub extern "C" fn print_newline() {
     write("\n");
 }
 
-/// Flushes stdout.
-///
-/// # Panics
-///
-/// Panics if flushing stdout fails.
 #[unsafe(no_mangle)]
 pub extern "C" fn print_flush() {
-    io::stdout().lock().flush().expect("failed to flush stdout");
+    io::stdout()
+        .flush()
+        .unwrap_or_else(|e| fail(format!("could not write to stdout: {e}")));
 }

@@ -303,7 +303,7 @@ impl Intrinsic {
                 let condition =
                     CirExpr::new(CirExprKind::Param(0), signature.params[0].clone()).at(loc);
                 let message = CirExpr::new(
-                    CirExprKind::Lit(Lit::Str("assertion failed".to_string())),
+                    CirExprKind::Lit(Lit::Str("Runtime error: assertion failed".to_string())),
                     Type::Str,
                 )
                 .at(loc);

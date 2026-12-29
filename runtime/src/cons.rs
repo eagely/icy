@@ -1,6 +1,7 @@
 use crate::{
     alloc::thunk::{Thunk, thunk_force, thunk_new, thunk_value},
     gc::gc_alloc,
+    process::fail,
 };
 use std::{ffi::c_void, ptr};
 
@@ -28,9 +29,9 @@ pub extern "C" fn list_len(list: *mut Cons) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn list_slice(list: *mut Cons, start: i64, end: i64) -> *mut Cons {
-    let start = usize::try_from(start).expect("list index is negative");
-    let end = usize::try_from(end).expect("list index is negative");
-    assert!(start <= end, "list slice out of bounds");
+    if start < 0 || start > end {
+        fail("list slice out of bounds");
+    }
 
     let mut rest = thunk_value(list.cast());
     for _ in 0..start {
@@ -45,7 +46,7 @@ pub extern "C" fn list_slice(list: *mut Cons, start: i64, end: i64) -> *mut Cons
 
 struct Take {
     list: *mut Thunk,
-    count: usize,
+    count: i64,
 }
 
 unsafe extern "C" fn take(env: *mut c_void) -> *mut c_void {
@@ -66,6 +67,8 @@ unsafe extern "C" fn take(env: *mut c_void) -> *mut c_void {
 
 fn force_cell(list: *mut Thunk) -> *mut Cons {
     let cell = unsafe { thunk_force(list) }.cast::<Cons>();
-    assert!(!cell.is_null(), "list slice out of bounds");
+    if cell.is_null() {
+        fail("list slice out of bounds");
+    }
     cell
 }

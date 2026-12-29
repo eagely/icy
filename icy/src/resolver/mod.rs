@@ -219,16 +219,16 @@ impl Resolver<'_> {
                 );
 
                 if is_assert {
-                    let source = format!("{}", crate::parser::Pretty(&arg.node));
+                    let message = format!(
+                        "Runtime error at {loc}: assertion failed: {}",
+                        crate::parser::Pretty(&arg.node)
+                    );
                     let condition = self.resolve_expr(*arg)?;
                     let print = ResolvedExpr::Call {
                         function: Box::new(
                             ResolvedExpr::Ident(self.table.intrinsics[&Intrinsic::Println]).at(loc),
                         ),
-                        arg: Box::new(
-                            ResolvedExpr::Lit(Lit::Str(format!("assertion failed: {source}")))
-                                .at(loc),
-                        ),
+                        arg: Box::new(ResolvedExpr::Lit(Lit::Str(message)).at(loc)),
                     }
                     .at(loc);
                     let exit = ResolvedExpr::Call {
