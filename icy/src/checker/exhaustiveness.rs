@@ -49,7 +49,6 @@ fn find_unmatched_matrix(
         return None;
     }
 
-    let rows = expand_first_column(rows);
     let first_type = types[0].zonk();
     let rest_types = &types[1..];
 
@@ -80,11 +79,10 @@ fn find_unmatched_matrix(
             for ctor in ctors {
                 let spec_rows: Vec<Vec<Pat>> = rows
                     .iter()
-                    .filter_map(|row| {
-                        specialize_row(&row[0], &ctor).map(|mut fields| {
-                            fields.extend(row[1..].iter().cloned());
-                            fields
-                        })
+                    .flat_map(|row| {
+                        specialize_pattern(&row[0], &ctor)
+                            .into_iter()
+                            .map(|fields| [&fields, &row[1..]].concat())
                     })
                     .collect();
 
@@ -108,37 +106,21 @@ fn find_unmatched_matrix(
     }
 }
 
-fn expand_first_column(rows: &[Vec<Pat>]) -> Vec<Vec<Pat>> {
-    let mut out = Vec::new();
-    for row in rows {
-        match &row[0] {
-            Pat::Group { patterns } => {
-                for alt in patterns {
-                    let mut new_row = row.clone();
-                    new_row[0] = alt.node.clone();
-                    out.push(new_row);
-                }
-            }
-            _ => out.push(row.clone()),
-        }
-    }
-    out
-}
-
-fn specialize_row(pattern: &Pat, ctor: &Ctor) -> Option<Vec<Pat>> {
+fn specialize_pattern(pattern: &Pat, ctor: &Ctor) -> Vec<Vec<Pat>> {
     match (pattern, ctor) {
-        (Pat::Any | Pat::Param(_), _) => Some(vec![Pat::Any; ctor.arity()]),
+        (Pat::Any | Pat::Param(_), _) => vec![vec![Pat::Any; ctor.arity()]],
         (Pat::Lit(Lit::Bool(true)), Ctor::True)
         | (Pat::Lit(Lit::Bool(false)), Ctor::False)
-        | (Pat::EmptyList, Ctor::Empty) => Some(Vec::new()),
-        (Pat::Cons { x, xs }, Ctor::Cons) => Some(vec![x.node.clone(), xs.node.clone()]),
+        | (Pat::EmptyList, Ctor::Empty) => vec![Vec::new()],
+        (Pat::Cons { x, xs }, Ctor::Cons) => vec![vec![x.node.clone(), xs.node.clone()]],
         (Pat::Ctor { tag, .. }, Ctor::Variant { tag: ctor_tag, .. }) if tag == ctor_tag => {
-            Some(Vec::new())
+            vec![Vec::new()]
         }
-        (Pat::Group { .. }, _) => {
-            unreachable!("Group pattern is expanded before specialization")
-        }
-        _ => None,
+        (Pat::Group { patterns }, _) => patterns
+            .iter()
+            .flat_map(|p| specialize_pattern(&p.node, ctor))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

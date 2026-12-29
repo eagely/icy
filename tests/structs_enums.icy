@@ -31,6 +31,8 @@ firstIsRed _ = false;
 isWarm (cons (Color.Red | Color.Green) _) = true;
 isWarm _ = false;
 
+isColor ((Color.Red | Color.Green) | Color.Blue) = true;
+
 loop x = loop x;
 
 point = Point { x: 1, y: 2 };
@@ -60,6 +62,8 @@ impure {
   assert (!(firstIsRed []));
   assert (isWarm [Color.Green]);
   assert (!(isWarm [Color.Blue]));
+  assert (isColor Color.Green);
+  assert (isColor Color.Blue);
 
   assert (point == Point { x: 1, y: 2 });
   assert (point != Point { x: 1, y: 3 });
